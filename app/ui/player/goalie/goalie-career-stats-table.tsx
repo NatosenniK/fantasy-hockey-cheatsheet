@@ -4,151 +4,60 @@ import { RoundingService } from '@/app/utils/rounding-util'
 interface GoalieCareerStatsTableProps {
 	player: GoalieProfile
 }
+
 export default function GoalieCareerStatsTable({ player }: GoalieCareerStatsTableProps) {
-	if (!player || !player.careerTotals) {
-		return <div>Loading...</div>
+	const career = player?.careerTotals?.regularSeason
+	if (!career) {
+		return <div className="text-sm text-slate-400 mt-2">No career stats available.</div>
 	}
 
+	const items = [
+		{ label: 'GP', value: career.gamesPlayed },
+		{ label: 'W', value: career.wins },
+		{ label: 'L', value: career.losses },
+		{ label: 'OT', value: career.otLosses },
+		{ label: 'SV', value: career.shotsAgainst - career.goalsAgainst },
+		{ label: 'GAA', value: RoundingService.roundToDecimal(career.goalsAgainstAvg, 2) },
+		{ label: 'SV%', value: RoundingService.roundToDecimal(career.savePctg, 3) },
+		{ label: 'SO', value: career.shutouts },
+		{ label: 'G', value: career.goals },
+		{ label: 'A', value: career.assists },
+	]
+
 	return (
-		<div className="mt-6 flow-root w-full overflow-hidden overflow-x-auto">
-			<div className="inline-block min-w-full align-middle">
-				<div className="rounded-lg bg-slate-700">
-					<div className="md:hidden">
-						<div className="mb-2 w-full rounded-md  p-4 bg-slate-600 text-white">
-							<div className="flex items-center justify-between">
-								<div className="w-full">
-									<div className="flex justify-between items-center">
-										<div>Games Played</div>
-										<div>{player.careerTotals.regularSeason.gamesPlayed}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>Wins</div>
-										<div>{player.careerTotals.regularSeason.wins}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>Losses</div>
-										<div>{player.careerTotals.regularSeason.losses}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>OT Losses</div>
-										<div>{player.careerTotals.regularSeason.otLosses}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>Saves</div>
-										<div>
-											{player.careerTotals.regularSeason.shotsAgainst -
-												player.careerTotals.regularSeason.goalsAgainst}
-										</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>GAA</div>
-										<div>
-											{RoundingService.roundToDecimal(
-												player.careerTotals.regularSeason.goalsAgainstAvg,
-												3,
-											)}
-										</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>SV%</div>
-										<div>
-											{RoundingService.roundToDecimal(
-												player.careerTotals.regularSeason.savePctg,
-												3,
-											)}
-										</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>SO</div>
-										<div>{player.careerTotals.regularSeason.shutouts}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>G</div>
-										<div>{player.careerTotals.regularSeason.goals}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>A</div>
-										<div>{player.careerTotals.regularSeason.assists}</div>
-									</div>
-								</div>
-							</div>
-						</div>
+		<div className="mt-3 flow-root w-full overflow-x-auto">
+			<div className="md:hidden grid grid-cols-3 gap-2">
+				{items.map((item) => (
+					<div key={item.label} className="glass-card rounded-xl p-2.5 text-center">
+						<div className="text-[10px] uppercase tracking-wider text-slate-400">{item.label}</div>
+						<div className="text-sm font-semibold text-white mt-0.5">{item.value}</div>
 					</div>
-					<table className="hidden md:table min-w-full border-collapse border border-gray-200 dark:border-slate-700">
-						<thead>
-							<tr className="bg-gray-100 dark:bg-slate-800">
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									GP
+				))}
+			</div>
+			<div className="hidden md:block rounded-xl overflow-hidden border border-white/10">
+				<table className="min-w-full divide-y divide-white/10">
+					<thead className="bg-white/[0.04]">
+						<tr>
+							{items.map((item) => (
+								<th
+									key={item.label}
+									className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wider text-slate-400"
+								>
+									{item.label}
 								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									W
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									L
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									OT
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									SA
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									GAA
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									SV%
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									SO
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									G
-								</th>
-								<th className="px-6 py-3 text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									A
-								</th>
-							</tr>
-						</thead>
-						<tbody>
-							<tr className="odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700 dark:even:bg-slate-800">
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.gamesPlayed}
+							))}
+						</tr>
+					</thead>
+					<tbody>
+						<tr className="bg-white/[0.02]">
+							{items.map((item) => (
+								<td key={item.label} className="px-4 py-3 text-sm font-medium text-white">
+									{item.value}
 								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.wins}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.losses}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.otLosses}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.shotsAgainst -
-										player.careerTotals.regularSeason.goalsAgainst}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{RoundingService.roundToDecimal(
-										player.careerTotals.regularSeason.goalsAgainstAvg,
-										3,
-									)}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{RoundingService.roundToDecimal(player.careerTotals.regularSeason.savePctg, 3)}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.shutouts}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.goals}
-								</td>
-								<td className="px-6 py-4 text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700">
-									{player.careerTotals.regularSeason.assists}
-								</td>
-							</tr>
-						</tbody>
-					</table>
-				</div>
+							))}
+						</tr>
+					</tbody>
+				</table>
 			</div>
 		</div>
 	)

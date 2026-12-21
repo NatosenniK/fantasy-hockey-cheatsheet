@@ -1,10 +1,7 @@
 import { getSession } from '@/app/lib/auth'
+import { getSql } from '@/app/lib/db'
 import { Lineup } from '@/app/lib/lineup.types'
-
-import { neon } from '@neondatabase/serverless'
 import { NHLPlayerAPI } from '../../../lib/api/external/nhl/nhl-player.api'
-
-const sql = neon(`${process.env.DATABASE_URL}`)
 
 export async function GET() {
 	const session = await getSession()
@@ -16,6 +13,7 @@ export async function GET() {
 	const userId = session.user.id
 
 	try {
+		const sql = getSql()
 		const result = (await sql`SELECT * FROM "user_lineup" WHERE user_id=${userId}`) as Lineup[]
 		const playerIds = result.map((player) => player.player_id)
 
@@ -46,6 +44,7 @@ export async function POST(request: Request) {
 		}
 
 		// Insert the player_id and user_id into the user_lineup table
+		const sql = getSql()
 		await sql`INSERT INTO "user_lineup" (user_id, player_id) VALUES (${userId}, ${player_id})`
 
 		return new Response('Player added to lineup successfully.', { status: 201 })
@@ -72,9 +71,8 @@ export async function DELETE(request: Request) {
 			return new Response('Invalid data: player_id is required.', { status: 400 })
 		}
 
-		console.log('Deleting for userId:', userId, 'player_id:', player_id)
-
 		// Perform the DELETE query and return the number of affected rows
+		const sql = getSql()
 		const result = await sql`
             DELETE FROM "user_lineup"
             WHERE user_id = ${userId} AND player_id = ${player_id}

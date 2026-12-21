@@ -1,14 +1,26 @@
 import { SeasonTotals } from '@/app/lib/api/external/nhl/nhl-player.types'
+import { generateGeminiContent, getFullPositionName } from '@/app/lib/api/external/gemini/gemini-server'
+import { FEATURES } from '@/app/lib/config'
 import { NextResponse } from 'next/server'
 
-// const API_KEY = process.env.NEXT_PUBLIC_GEMINI_API_KEY
+function formatOppSummary(statsVsUpcomingOpp: { opponent: string; stats: SeasonTotals }[] = []): string {
+	return statsVsUpcomingOpp
+		.map(
+			({ opponent, stats }) =>
+				`${opponent}: ${Object.entries(stats)
+					.map(([key, value]) => `${key}: ${value}`)
+					.join(', ')}`,
+		)
+		.join('; ')
+}
 
 export async function POST(request: Request) {
-	try {
-		// Parse the JSON body from the request
-		const body = await request.json()
+	if (!FEATURES.enableAI) {
+		return NextResponse.json({ success: false, error: 'AI summaries are disabled' }, { status: 503 })
+	}
 
-		// Extract the expected parameters from the request body
+	try {
+		const body = await request.json()
 		const {
 			playerProfileOne,
 			recentPerformanceOne,
@@ -18,144 +30,43 @@ export async function POST(request: Request) {
 			statsVsUpcomingOppTwo,
 		} = body
 
-		// Process statsVsUpcomingOppOne to create a summary
-		const statsSummaryOne = statsVsUpcomingOppOne
-			.map(
-				({ opponent, stats }: { opponent: string; stats: SeasonTotals }) =>
-					`${opponent}: ${Object.entries(stats)
-						.map(([key, value]) => `${key}: ${value}`)
-						.join(', ')}`,
-			)
-			.join('; ')
+		const positionOne = getFullPositionName(playerProfileOne.position)
+		const positionTwo = getFullPositionName(playerProfileTwo.position)
 
-		const statsSummaryTwo = statsVsUpcomingOppTwo
-			.map(
-				({ opponent, stats }: { opponent: string; stats: SeasonTotals }) =>
-					`${opponent}: ${Object.entries(stats)
-						.map(([key, value]) => `${key}: ${value}`)
-						.join(', ')}`,
-			)
-			.join('; ')
+		const teamOne =
+			typeof playerProfileOne.fullTeamName === 'string'
+				? playerProfileOne.fullTeamName
+				: playerProfileOne.fullTeamName?.default || playerProfileOne.currentTeamAbbrev
+		const teamTwo =
+			typeof playerProfileTwo.fullTeamName === 'string'
+				? playerProfileTwo.fullTeamName
+				: playerProfileTwo.fullTeamName?.default || playerProfileTwo.currentTeamAbbrev
 
-		// Determine player position
-		let positionOne
-		switch (playerProfileOne.position) {
-			case 'L':
-				positionOne = 'Left Wing'
-				break
-			case 'C':
-				positionOne = 'Center'
-				break
-			case 'R':
-				positionOne = 'Right Wing'
-				break
-			case 'D':
-				positionOne = 'Defenseman'
-				break
-			case 'G':
-				positionOne = 'Goalie'
-				break
-			default:
-				positionOne = 'Unknown Position'
-		}
-
-		let positionTwo
-		switch (playerProfileOne.position) {
-			case 'L':
-				positionTwo = 'Left Wing'
-				break
-			case 'C':
-				positionTwo = 'Center'
-				break
-			case 'R':
-				positionTwo = 'Right Wing'
-				break
-			case 'D':
-				positionTwo = 'Defenseman'
-				break
-			case 'G':
-				positionTwo = 'Goalie'
-				break
-			default:
-				positionTwo = 'Unknown Position'
-		}
-
-		// Position-specific insights
 		const positionInsights = {
-			Goalie: 'Focus on save percentage, goals against average, and recent win-loss record. Highlight strong upcoming matchups or trends in workload (e.g., consecutive starts).',
+			Goalie: 'Focus on save percentage, goals against average, and recent win-loss record. Highlight strong upcoming matchups or trends in workload.',
 			Skater: 'Focus on goals, assists, points, and power-play production. Highlight consistent scoring trends or favorable upcoming matchups.',
 		}
-		const positionSpecificInsightsOne =
-			positionOne === 'Goalie' ? positionInsights['Goalie'] : positionInsights['Skater']
-		const positionSpecificInsightsTwo =
-			positionTwo === 'Goalie' ? positionInsights['Goalie'] : positionInsights['Skater']
 
-		// Build the request body for the external Gemini API
-		const requestBody = {
-			contents: [
-				{
-					parts: [
-						{
-							text:
-								'Analyze the fantasy hockey performance of ' +
-								playerProfileOne.firstName.default +
-								' ' +
-								playerProfileOne.lastName.default +
-								', a ' +
-								positionOne +
-								' for the ' +
-								playerProfileOne.fullTeamName +
-								' over the last ' +
-								recentPerformanceOne.length +
-								' games. Use the following game logs: ' +
-								JSON.stringify(recentPerformanceOne) +
-								'. ' +
-								positionSpecificInsightsOne +
-								' Avoid overly focusing on minor game-to-game variations (do not use the word inconsistent) if the player’s overall production remains strong. Here are their career stats vs their upcoming opponents: ' +
-								statsSummaryOne +
-								'.  Compare it to the following player ' +
-								'Analyze the fantasy hockey performance of ' +
-								playerProfileTwo.firstName.default +
-								' ' +
-								playerProfileTwo.lastName.default +
-								', a ' +
-								positionTwo +
-								' for the ' +
-								playerProfileTwo.fullTeamName +
-								' over the last ' +
-								recentPerformanceTwo.length +
-								' games. Use the following game logs: ' +
-								JSON.stringify(recentPerformanceTwo) +
-								'. ' +
-								positionSpecificInsightsTwo +
-								' Avoid overly focusing on minor game-to-game variations (do not use the word inconsistent) if the player’s overall production remains strong. Here are their career stats vs their upcoming opponents: ' +
-								statsSummaryTwo +
-								' Provide 1-2 actionable insights in a concise one paragraph format in less than 80 words on which player would be better to start.',
-						},
-					],
-				},
-			],
-		}
+		const prompt =
+			`Compare two fantasy hockey players for this week.\n` +
+			`Player 1: ${playerProfileOne.firstName.default} ${playerProfileOne.lastName.default} (${positionOne}, ${teamOne}). ` +
+			`Last ${recentPerformanceOne.length} games: ${JSON.stringify(recentPerformanceOne)}. ` +
+			`Career stats vs upcoming opponents: ${formatOppSummary(statsVsUpcomingOppOne)}. ` +
+			`${positionOne === 'Goalie' ? positionInsights.Goalie : positionInsights.Skater}\n` +
+			`Player 2: ${playerProfileTwo.firstName.default} ${playerProfileTwo.lastName.default} (${positionTwo}, ${teamTwo}). ` +
+			`Last ${recentPerformanceTwo.length} games: ${JSON.stringify(recentPerformanceTwo)}. ` +
+			`Career stats vs upcoming opponents: ${formatOppSummary(statsVsUpcomingOppTwo)}. ` +
+			`${positionTwo === 'Goalie' ? positionInsights.Goalie : positionInsights.Skater}\n` +
+			`Avoid overly focusing on minor game-to-game variations (do not use the word inconsistent). ` +
+			`Provide 1-2 actionable insights in a concise one paragraph plain-text format (no HTML or markdown) in less than 80 words on which player would be better to start.`
 
-		// Call the Gemini API
-		const url = `https://api.kinnesotan.com`
-		const response = await fetch(url, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(requestBody),
-		})
-
-		if (!response.ok) {
-			throw new Error(`Gemini API returned status ${response.status}`)
-		}
-
-		// Parse and return the Gemini API response
-		const responseData = await response.json()
-		const aiSummary = responseData.candidates?.[0]?.content?.parts?.[0]?.text || 'No content available'
-
+		const aiSummary = await generateGeminiContent(prompt)
 		return NextResponse.json({ success: true, summary: aiSummary })
 	} catch (error) {
-		console.error('Error in Gemini API POST route:', error)
-		return NextResponse.json({ success: false, error: error }, { status: 500 })
+		console.error('Error in Gemini fantasy-comparison route:', error)
+		return NextResponse.json(
+			{ success: false, error: error instanceof Error ? error.message : 'Failed to generate comparison' },
+			{ status: 500 },
+		)
 	}
 }

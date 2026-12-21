@@ -7,29 +7,32 @@ import { NHLPlayerAPI } from '../../lib/api/external/nhl/nhl-player.api'
 import { useCallback, useEffect, useReducer, useRef } from 'react'
 import { PlayerSearch } from '../../lib/api/external/nhl/nhl-player.types'
 import { findPlayer } from '../../lib/actions'
-import Dropdown from '../visuals/dropdown/dropdown'
 import PlayerStatSkeleton from '../visuals/skeletons'
 import { searchInitialState, searchReducer } from './search-reducer'
 import { SelectedPlayerDetails } from '@/app/lib/types/custom.types'
-import { getRecentGameOptions } from '@/app/utils/recent-game-dropdown-options.util'
+
+const DEFAULT_RECENT_WINDOW = 10
 
 export default function Search({
 	placeholder,
 	onPlayerSelection,
-	displayProjectionModifier,
 	hideLoading,
 }: {
 	placeholder: string
 	onPlayerSelection: (playerDetails: SelectedPlayerDetails | null) => void
-	displayProjectionModifier: boolean
 	hideLoading?: boolean
 }) {
 	const dropdownRef = useRef<HTMLDivElement>(null)
+	const onPlayerSelectionRef = useRef(onPlayerSelection)
+
+	useEffect(() => {
+		onPlayerSelectionRef.current = onPlayerSelection
+	}, [onPlayerSelection])
 
 	const [state, dispatch] = useReducer(searchReducer, searchInitialState())
 
 	const handleSearch = useDebouncedCallback((term: string) => {
-		if (term) {
+		if (term.trim()) {
 			NHLPlayerAPI.searchForPlayer(term)
 				.then((result) => {
 					dispatch({ type: 'SET_SEARCH_RESULTS', payload: result })
@@ -37,30 +40,30 @@ export default function Search({
 				.catch((error) => {
 					console.error('Search failed:', error)
 				})
+		} else {
+			dispatch({ type: 'SET_SEARCH_RESULTS', payload: [] })
 		}
 	}, 300)
 
-	const handleClick = useCallback(
-		async (player: PlayerSearch) => {
-			dispatch({ type: 'SET_SEARCH_TERM', payload: player.name })
-			dispatch({ type: 'SET_SHOW_DROPDOWN', payload: false })
-			dispatch({ type: 'SET_IS_LOADING', payload: true })
-			onPlayerSelection(null)
-			const playerData = await findPlayer(player.playerId, state.selectedDropdownValue, player.lastTeamAbbrev)
-			onPlayerSelection(playerData)
+	const handleClick = useCallback(async (player: PlayerSearch) => {
+		dispatch({ type: 'SET_SEARCH_TERM', payload: player.name })
+		dispatch({ type: 'SET_SHOW_DROPDOWN', payload: false })
+		dispatch({ type: 'SET_IS_LOADING', payload: true })
+		onPlayerSelectionRef.current(null)
+		try {
+			const playerData = await findPlayer(player.playerId, DEFAULT_RECENT_WINDOW, player.lastTeamAbbrev)
+			onPlayerSelectionRef.current(playerData)
+		} catch (error) {
+			console.error('Failed to load player stats:', error)
+		} finally {
 			dispatch({ type: 'SET_IS_LOADING', payload: false })
-		},
-		[state.selectedDropdownValue, onPlayerSelection],
-	)
+		}
+	}, [])
 
 	const handleClickOutside = (event: MouseEvent) => {
 		if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
 			dispatch({ type: 'SET_SHOW_DROPDOWN', payload: false })
 		}
-	}
-
-	const handleSelect = (newValues: number) => {
-		dispatch({ type: 'SET_SELECTED_DROPDOWN_VALUE', payload: newValues })
 	}
 
 	useEffect(() => {
@@ -72,72 +75,64 @@ export default function Search({
 
 	useEffect(() => {
 		if (state.selectedPlayer) {
-			handleClick(state.selectedPlayer) // Re-fetch data when dropdown changes
+			handleClick(state.selectedPlayer)
 		}
-	}, [state.selectedDropdownValue, state.selectedPlayer])
+	}, [state.selectedPlayer, handleClick])
 
 	return (
-		<>
-			<div>
-				<div className="relative flex flex-1 flex-shrink-0" ref={dropdownRef}>
-					<label htmlFor="search" className="sr-only">
-						Search
-					</label>
-					<div className="relative flex flex-grow items-end">
-						<div className="w-full">
-							<div className="mb-1">Player Search</div>
+		<div>
+			<div className="relative flex flex-1 flex-shrink-0" ref={dropdownRef}>
+				<label htmlFor="search" className="sr-only">
+					Search
+				</label>
+				<div className="relative flex flex-grow items-end">
+					<div className="w-full">
+						<div className="mb-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">
+							Player Search
+						</div>
+						<div className="relative">
+							<FontAwesomeIcon
+								icon={faSearch}
+								className="fa-fw pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-300/80"
+							/>
 							<input
-								className="peer block w-full rounded-md border border-gray-200 py-[9px] pl-10 text-sm outline-2 placeholder:text-gray-500 dark:bg-slate-700 dark:text-white"
+								className="glass-input block w-full rounded-2xl py-3 pl-11 pr-4 text-sm text-white placeholder:text-slate-400"
 								value={state.searchTerm}
 								placeholder={placeholder}
 								onChange={(e) => {
 									dispatch({ type: 'SET_SEARCH_TERM', payload: e.target.value })
+									dispatch({ type: 'SET_SHOW_DROPDOWN', payload: true })
 									handleSearch(e.target.value)
 								}}
 								onFocus={() => dispatch({ type: 'SET_SHOW_DROPDOWN', payload: true })}
 							/>
 						</div>
-						{state.showDropdown && (
-							<div className="absolute top-full left-0 w-full border border-gray-200 rounded-md shadow-md z-10 bg-slate-700">
-								{state.searchResults.map((player) => (
-									<div
-										key={player.playerId}
-										className="py-2 px-4 hover:bg-gray-800 cursor-pointer"
-										onClick={() => {
-											dispatch({ type: 'SET_SELECTED_PLAYER', payload: player })
-										}}
-									>
-										{player.name} - {player.lastTeamAbbrev}
-									</div>
-								))}
-							</div>
-						)}
 					</div>
-
-					{displayProjectionModifier && (
-						<div>
-							<div className="mb-1 pl-3">Projection Modifier</div>
-							<Dropdown
-								options={getRecentGameOptions()}
-								label={'Projection Modifier'}
-								onSelect={handleSelect}
-								value={state.selectedDropdownValue}
-								className="w-40 md:w-48 ml-3"
-							/>
+					{state.showDropdown && state.searchResults.length > 0 && (
+						<div className="glass-dropdown absolute top-full left-0 w-full rounded-2xl z-50 max-h-80 overflow-y-auto mt-2 p-1.5">
+							{state.searchResults.map((player) => (
+								<div
+									key={player.playerId}
+									className="py-2.5 px-3.5 rounded-xl hover:bg-white/10 cursor-pointer text-sm text-white flex items-center justify-between transition-colors"
+									onClick={() => {
+										dispatch({ type: 'SET_SELECTED_PLAYER', payload: player })
+									}}
+								>
+									<span className="font-medium">{player.name}</span>
+									<span className="glass-pill text-xs px-2 py-0.5 rounded-full text-sky-300">
+										{player.lastTeamAbbrev}
+									</span>
+								</div>
+							))}
 						</div>
 					)}
-
-					<FontAwesomeIcon
-						icon={faSearch}
-						className="fa-fw absolute left-3 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-gray-500 peer-focus:text-gray-900 pt-6"
-					/>
 				</div>
-				{state.isLoading && !hideLoading && (
-					<div>
-						<PlayerStatSkeleton />
-					</div>
-				)}
 			</div>
-		</>
+			{state.isLoading && !hideLoading && (
+				<div>
+					<PlayerStatSkeleton />
+				</div>
+			)}
+		</div>
 	)
 }

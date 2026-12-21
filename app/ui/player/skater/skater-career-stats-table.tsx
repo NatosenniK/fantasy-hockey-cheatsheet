@@ -6,216 +6,64 @@ interface FullStatsTableProps {
 	player: SkaterProfile
 	condense?: boolean
 }
+
 function SkaterCareerStatsTable({ player, condense }: FullStatsTableProps) {
-	if (!player || !player.careerTotals) {
-		return <div>Loading...</div>
+	const sub = player?.featuredStats?.regularSeason?.subSeason
+	if (!sub) {
+		return <div className="text-sm text-slate-400 mt-2">No current season stats available.</div>
 	}
 
+	const items = [
+		{ label: 'GP', value: sub.gamesPlayed },
+		{ label: 'G', value: sub.goals },
+		{ label: 'A', value: sub.assists },
+		{ label: 'P', value: sub.points },
+		{ label: '+/-', value: sub.plusMinus > 0 ? `+${sub.plusMinus}` : sub.plusMinus },
+		{ label: 'PIM', value: sub.pim },
+		{ label: 'SOG', value: sub.shots },
+		{ label: 'PPG', value: sub.powerPlayGoals },
+		{ label: 'PPP', value: sub.powerPlayPoints },
+		{ label: 'S%', value: RoundingService.roundToDecimal(sub.shootingPctg, 3) },
+		{ label: 'SHG', value: sub.shorthandedGoals },
+		{ label: 'SHP', value: sub.shorthandedPoints },
+	]
+
+	const padClass = condense ? 'px-2.5 py-2.5' : 'px-4 py-3'
+
 	return (
-		<div className="mt-6 flow-root w-full overflow-hidden overflow-x-auto">
-			<div className="inline-block min-w-full align-middle">
-				<div className="rounded-lg bg-slate-700">
-					<div className="md:hidden">
-						<div className="mb-2 w-full rounded-md  p-4 bg-slate-600 text-white">
-							<div className="flex items-center justify-between">
-								<div className="w-full">
-									<div className="flex justify-between items-center">
-										<div>Games Played</div>
-										<div>{player.featuredStats.regularSeason.subSeason.gamesPlayed}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>Goals</div>
-										<div>{player.featuredStats.regularSeason.subSeason.goals}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>Assists</div>
-										<div>{player.featuredStats.regularSeason.subSeason.assists}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>Points</div>
-										<div>{player.featuredStats.regularSeason.subSeason.points}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>+/-</div>
-										<div>
-											{player.featuredStats.regularSeason.subSeason.plusMinus > 0
-												? `+${player.featuredStats.regularSeason.subSeason.plusMinus}`
-												: player.featuredStats.regularSeason.subSeason.plusMinus}
-										</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>PIM</div>
-										<div>{player.featuredStats.regularSeason.subSeason.pim}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>Shots</div>
-										<div>{player.featuredStats.regularSeason.subSeason.shots}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>S%</div>
-										<div>
-											{RoundingService.roundToDecimal(
-												player.featuredStats.regularSeason.subSeason.shootingPctg,
-												3,
-											)}
-										</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>PPG</div>
-										<div>{player.featuredStats.regularSeason.subSeason.powerPlayGoals}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>PP Points</div>
-										<div>{player.featuredStats.regularSeason.subSeason.powerPlayPoints}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>SHG</div>
-										<div>{player.featuredStats.regularSeason.subSeason.shorthandedGoals}</div>
-									</div>
-									<div className="flex justify-between items-center">
-										<div>SH Points</div>
-										<div>{player.featuredStats.regularSeason.subSeason.shorthandedPoints}</div>
-									</div>
-								</div>
-							</div>
-						</div>
+		<div className="mt-3 flow-root w-full overflow-x-auto">
+			<div className="md:hidden grid grid-cols-3 gap-2">
+				{items.map((item) => (
+					<div key={item.label} className="glass-card rounded-xl p-2.5 text-center">
+						<div className="text-[10px] uppercase tracking-wider text-slate-400">{item.label}</div>
+						<div className="text-sm font-semibold text-white mt-0.5">{item.value}</div>
 					</div>
-					<table className="hidden md:table min-w-full border-collapse border border-gray-200 dark:border-slate-700">
-						<thead>
-							<tr className="bg-gray-100 dark:bg-slate-800">
+				))}
+			</div>
+			<div className="hidden md:block rounded-xl overflow-hidden border border-white/10">
+				<table className="min-w-full divide-y divide-white/10">
+					<thead className="bg-white/[0.04]">
+						<tr>
+							{items.map((item) => (
 								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
+									key={item.label}
+									className={`${padClass} text-left text-xs font-semibold uppercase tracking-wider text-slate-400`}
 								>
-									GP
+									{item.label}
 								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									G
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									A
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									P
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									+/-
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									PIM
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									Shots
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									PPG
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									PP Points
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									S%
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									SHG
-								</th>
-								<th
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-3 '} text-left text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									SH Points
-								</th>
-							</tr>
-						</thead>
-						<tbody>
-							<tr className="odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700 dark:even:bg-slate-800">
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '} text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.gamesPlayed}
+							))}
+						</tr>
+					</thead>
+					<tbody>
+						<tr className="bg-white/[0.02]">
+							{items.map((item) => (
+								<td key={item.label} className={`${padClass} text-sm font-medium text-white`}>
+									{item.value}
 								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.goals}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.assists}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.points}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.plusMinus > 0
-										? `+${player.featuredStats.regularSeason.subSeason.plusMinus}`
-										: player.featuredStats.regularSeason.subSeason.plusMinus}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.pim}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.shots}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.powerPlayGoals}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.powerPlayPoints}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{RoundingService.roundToDecimal(
-										player.featuredStats.regularSeason.subSeason.shootingPctg,
-										3,
-									)}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.shorthandedGoals}
-								</td>
-								<td
-									className={`${condense ? 'px-4 py-3' : 'px-6 py-4 '}text-sm text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-700`}
-								>
-									{player.featuredStats.regularSeason.subSeason.shorthandedPoints}
-								</td>
-							</tr>
-						</tbody>
-					</table>
-				</div>
+							))}
+						</tr>
+					</tbody>
+				</table>
 			</div>
 		</div>
 	)

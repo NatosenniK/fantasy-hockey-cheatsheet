@@ -8,10 +8,11 @@ interface PlayerHeadshotProps {
 export function PlayerHeadshot(props: PlayerHeadshotProps) {
 	return (
 		<div
-			className={`rounded-full` + props.className ? props.className : ' '}
+			className={`rounded-full ${props.className ?? ''}`.trim()}
 			style={{
 				backgroundImage: props.imageUrl ? `url(${props.imageUrl})` : '',
 				backgroundSize: 'cover',
+				backgroundPosition: 'center',
 				width: props.width,
 				height: props.height,
 			}}

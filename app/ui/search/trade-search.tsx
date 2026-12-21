@@ -5,7 +5,8 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { useDebouncedCallback } from 'use-debounce'
 import { NHLPlayerAPI } from '../../lib/api/external/nhl/nhl-player.api'
 import { useCallback, useEffect, useReducer, useRef } from 'react'
-import { PlayerProfile, PlayerSearch } from '../../lib/api/external/nhl/nhl-player.types'
+import { PlayerSearch } from '../../lib/api/external/nhl/nhl-player.types'
+import { TradeDetails } from '@/app/lib/types/custom.types'
 import { TradeAnalyzer } from '../../lib/actions'
 import { searchInitialState, searchReducer } from './search-reducer'
 
@@ -14,14 +15,19 @@ export default function TradeSearch({
 	onPlayerSelection,
 }: {
 	placeholder: string
-	onPlayerSelection: (playerDetails: PlayerProfile | null) => void
+	onPlayerSelection: (playerDetails: TradeDetails | null) => void
 }) {
 	const dropdownRef = useRef<HTMLDivElement>(null)
+	const onPlayerSelectionRef = useRef(onPlayerSelection)
+
+	useEffect(() => {
+		onPlayerSelectionRef.current = onPlayerSelection
+	}, [onPlayerSelection])
 
 	const [state, dispatch] = useReducer(searchReducer, searchInitialState())
 
 	const handleSearch = useDebouncedCallback((term: string) => {
-		if (term) {
+		if (term.trim()) {
 			NHLPlayerAPI.searchForPlayer(term)
 				.then((result) => {
 					dispatch({ type: 'SET_SEARCH_RESULTS', payload: result })
@@ -29,21 +35,25 @@ export default function TradeSearch({
 				.catch((error) => {
 					console.error('Search failed:', error)
 				})
+		} else {
+			dispatch({ type: 'SET_SEARCH_RESULTS', payload: [] })
 		}
 	}, 300)
 
-	const handleClick = useCallback(
-		async (player: PlayerSearch) => {
-			dispatch({ type: 'SET_SEARCH_TERM', payload: player.name })
-			dispatch({ type: 'SET_SHOW_DROPDOWN', payload: false })
-			dispatch({ type: 'SET_IS_LOADING', payload: true })
-			onPlayerSelection(null)
+	const handleClick = useCallback(async (player: PlayerSearch) => {
+		dispatch({ type: 'SET_SEARCH_TERM', payload: player.name })
+		dispatch({ type: 'SET_SHOW_DROPDOWN', payload: false })
+		dispatch({ type: 'SET_IS_LOADING', payload: true })
+		onPlayerSelectionRef.current(null)
+		try {
 			const playerData = await TradeAnalyzer(player.playerId)
-			onPlayerSelection(playerData)
+			onPlayerSelectionRef.current(playerData)
+		} catch (error) {
+			console.error('Failed to load trade player stats:', error)
+		} finally {
 			dispatch({ type: 'SET_IS_LOADING', payload: false })
-		},
-		[state.selectedDropdownValue, onPlayerSelection],
-	)
+		}
+	}, [])
 
 	const handleClickOutside = (event: MouseEvent) => {
 		if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -60,54 +70,52 @@ export default function TradeSearch({
 
 	useEffect(() => {
 		if (state.selectedPlayer) {
-			handleClick(state.selectedPlayer) // Re-fetch data when dropdown changes
+			handleClick(state.selectedPlayer)
 		}
-	}, [state.selectedDropdownValue, state.selectedPlayer])
+	}, [state.selectedPlayer, handleClick])
 
 	return (
-		<>
-			<div>
-				<div className="relative flex flex-1 flex-shrink-0" ref={dropdownRef}>
-					<label htmlFor="search" className="sr-only">
-						Search
-					</label>
-					<div className="relative flex flex-grow items-end">
-						<div className="w-full">
-							<div className="mb-1">Player Search</div>
-							<input
-								className="peer block w-full rounded-md border border-gray-200 py-[9px] pl-10 text-sm outline-2 placeholder:text-gray-500 dark:bg-slate-700 dark:text-white"
-								value={state.searchTerm}
-								placeholder={placeholder}
-								onChange={(e) => {
-									dispatch({ type: 'SET_SEARCH_TERM', payload: e.target.value })
-									handleSearch(e.target.value)
-								}}
-								onFocus={() => dispatch({ type: 'SET_SHOW_DROPDOWN', payload: true })}
-							/>
-						</div>
-						{state.showDropdown && (
-							<div className="absolute top-full left-0 w-full border border-gray-200 rounded-md shadow-md z-10 bg-slate-700">
-								{state.searchResults.map((player) => (
-									<div
-										key={player.playerId}
-										className="py-2 px-4 hover:bg-gray-800 cursor-pointer"
-										onClick={() => {
-											dispatch({ type: 'SET_SELECTED_PLAYER', payload: player })
-										}}
-									>
-										{player.name} - {player.lastTeamAbbrev}
-									</div>
-								))}
-							</div>
-						)}
-					</div>
-
+		<div className="relative flex flex-1 flex-shrink-0" ref={dropdownRef}>
+			<label htmlFor="search" className="sr-only">
+				Search
+			</label>
+			<div className="relative flex flex-grow items-end">
+				<div className="w-full relative">
 					<FontAwesomeIcon
 						icon={faSearch}
-						className="fa-fw absolute left-3 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-gray-500 peer-focus:text-gray-900 pt-6"
+						className="fa-fw pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-300/80"
+					/>
+					<input
+						className="glass-input block w-full rounded-2xl py-3 pl-11 pr-4 text-sm text-white placeholder:text-slate-400"
+						value={state.searchTerm}
+						placeholder={placeholder}
+						onChange={(e) => {
+							dispatch({ type: 'SET_SEARCH_TERM', payload: e.target.value })
+							dispatch({ type: 'SET_SHOW_DROPDOWN', payload: true })
+							handleSearch(e.target.value)
+						}}
+						onFocus={() => dispatch({ type: 'SET_SHOW_DROPDOWN', payload: true })}
 					/>
 				</div>
+				{state.showDropdown && state.searchResults.length > 0 && (
+					<div className="glass-dropdown absolute top-full left-0 w-full rounded-2xl z-50 max-h-80 overflow-y-auto mt-2 p-1.5">
+						{state.searchResults.map((player) => (
+							<div
+								key={player.playerId}
+								className="py-2.5 px-3.5 rounded-xl hover:bg-white/10 cursor-pointer text-sm text-white flex items-center justify-between transition-colors"
+								onClick={() => {
+									dispatch({ type: 'SET_SELECTED_PLAYER', payload: player })
+								}}
+							>
+								<span className="font-medium">{player.name}</span>
+								<span className="glass-pill text-xs px-2 py-0.5 rounded-full text-sky-300">
+									{player.lastTeamAbbrev}
+								</span>
+							</div>
+						))}
+					</div>
+				)}
 			</div>
-		</>
+		</div>
 	)
 }

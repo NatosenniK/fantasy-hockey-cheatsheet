@@ -1,7 +1,15 @@
-import type { NextConfig } from "next";
+import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
-  /* config options here */
-};
+	serverExternalPackages: ['bcrypt'],
+	images: {
+		remotePatterns: [
+			{
+				protocol: 'https',
+				hostname: 'assets.nhle.com',
+			},
+		],
+	},
+}
 
-export default nextConfig;
+export default nextConfig

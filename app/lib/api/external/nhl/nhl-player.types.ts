@@ -38,6 +38,7 @@ export interface Game {
 	gameDate: string
 	easternUTCOffset: string
 	startTimeUTC: string
+	gameState?: string
 }
 
 export type Games = Game[]
@@ -90,6 +91,16 @@ export interface SkaterSeasonTotals {
 	shorthandedGoals: number
 	shorthandedPoints: number
 	shorthandedAssists: number
+	hits?: number
+	blockedShots?: number
+}
+
+export interface SkaterRealtimeStats {
+	playerId: number
+	gamesPlayed: number
+	hits: number
+	blockedShots: number
+	timeOnIcePerGame: number // seconds per game
 }
 
 export interface GoalieSeasonTotals {
@@ -106,9 +117,19 @@ export interface GoalieSeasonTotals {
 export type SeasonTotals = GoalieSeasonTotals | SkaterSeasonTotals
 
 export interface NHLSeason {
-	season: string
+	season: string | number
 	leagueAbbrev: string
 	gameTypeId: number
+	gamesPlayed?: number
+	gamesStarted?: number
+	wins?: number
+	losses?: number
+	otLosses?: number
+	shutouts?: number
+	goalsAgainst?: number
+	shotsAgainst?: number
+	savePctg?: number
+	goalsAgainstAvg?: number
 }
 
 export type PrevStats = {
@@ -234,6 +255,7 @@ export interface PlayerInfoFull {
 		default: string
 	}
 	playerId: number
+	seasonTotals?: NHLSeason[]
 }
 
 export interface GoalieProfile extends PlayerInfoFull {

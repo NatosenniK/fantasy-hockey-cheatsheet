@@ -5,54 +5,78 @@ import { cookies } from 'next/headers'
 import { NextRequest, NextResponse } from 'next/server'
 import { SessionPayload } from './api/user/user.types'
 
-const secretKey = 'secret'
-const key = new TextEncoder().encode(secretKey)
+const SESSION_DURATION_MS = 60 * 60 * 1000 // 1 hour
+
+function getSecretKey(): Uint8Array {
+	const secret = process.env.JWT_SECRET
+	if (!secret) {
+		if (process.env.NODE_ENV === 'production') {
+			throw new Error('JWT_SECRET environment variable is required in production.')
+		}
+		return new TextEncoder().encode('dev-only-insecure-secret-change-me')
+	}
+	return new TextEncoder().encode(secret)
+}
 
 export async function encrypt(payload: JWTPayload) {
 	return await new SignJWT(payload)
 		.setProtectedHeader({ alg: 'HS256' })
 		.setIssuedAt()
 		.setExpirationTime('1h')
-		.sign(key)
+		.sign(getSecretKey())
 }
 
 export async function decrypt(input: string): Promise<SessionPayload> {
-	const { payload } = await jwtVerify(input, key, {
+	const { payload } = await jwtVerify(input, getSecretKey(), {
 		algorithms: ['HS256'],
 	})
-	return payload as SessionPayload // Use type assertion to ensure TypeScript understands the structure
+	return payload as SessionPayload
 }
 
 export async function logout() {
-	// Destroy the session
 	const cookiesObj = await cookies()
-	cookiesObj.set('session', '', { expires: new Date(0) })
+	cookiesObj.set('session', '', {
+		expires: new Date(0),
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: process.env.NODE_ENV === 'production',
+		path: '/',
+	})
 }
 
 export async function getSession() {
 	const cookiesObj = await cookies()
 	const session = cookiesObj.get('session')?.value
 	if (!session) return null
-	return await decrypt(session)
+	try {
+		return await decrypt(session)
+	} catch {
+		return null
+	}
 }
 
 export async function updateSession(request: NextRequest) {
 	const session = request.cookies.get('session')?.value
 	if (!session) return
 
-	const parsed = await decrypt(session)
+	try {
+		const parsed = await decrypt(session)
+		const expiresAt = new Date(Date.now() + SESSION_DURATION_MS)
+		parsed.expires = expiresAt.toISOString()
 
-	// Update the expiration time
-	parsed.expires = new Date(Date.now() + 10 * 1000).toISOString()
+		const res = NextResponse.next()
+		res.cookies.set({
+			name: 'session',
+			value: await encrypt(parsed),
+			httpOnly: true,
+			sameSite: 'lax',
+			secure: process.env.NODE_ENV === 'production',
+			path: '/',
+			expires: expiresAt,
+		})
 
-	// Create the response and update the cookie
-	const res = NextResponse.next()
-	res.cookies.set({
-		name: 'session',
-		value: await encrypt(parsed),
-		httpOnly: true,
-		expires: new Date(parsed.expires),
-	})
-
-	return res
+		return res
+	} catch {
+		return
+	}
 }

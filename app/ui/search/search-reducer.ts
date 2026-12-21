@@ -41,7 +41,7 @@ export function searchInitialState() {
 		searchResults: [],
 		searchTerm: '',
 		showDropdown: false,
-		selectedDropdownValue: 5,
+		selectedDropdownValue: 10,
 		selectedPlayer: null,
 		isLoading: false,
 	}
