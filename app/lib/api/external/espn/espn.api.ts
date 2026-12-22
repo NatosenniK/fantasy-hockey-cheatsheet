@@ -1,7 +1,7 @@
 import { DateService } from '@/app/utils/date.util'
 import { NHLPlayerAPI, fetchNHLWithRetry } from '../nhl/nhl-player.api'
 import { DEFAULT_SCORING_SETTINGS, ScoringSettings } from '@/app/lib/config'
-import { ESPNCredentialsInput, ESPNRosterPlayerRaw, ESPNTeamSummary } from './espn.types'
+import { ESPNCredentialsInput, ESPNFreeAgentRaw, ESPNRosterPlayerRaw, ESPNTeamSummary } from './espn.types'
 
 // Official ESPN Fantasy Hockey proTeamId -> NHL API 3-letter team abbreviation
 export const ESPN_PRO_TEAM_TO_NHL_ABBREV: Record<number, string> = {
@@ -553,5 +553,101 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 		oppPlayerPointsMap,
 		leagueScoringFromESPN: parseESPNScoringItems(data.settings?.scoringSettings?.scoringItems),
 		usingEnvCredentials,
+	}
+}
+
+interface ESPNRawKonaPlayerEntry {
+	id: number
+	status?: string
+	player?: {
+		fullName?: string
+		proTeamId?: number
+		defaultPositionId?: number
+		injuryStatus?: string
+		ownership?: {
+			percentOwned?: number
+			percentChange?: number
+		}
+	}
+}
+
+export async function fetchESPNFreeAgents(input: ESPNCredentialsInput = {}, limit = 250): Promise<{
+	leagueId: string
+	freeAgents: ESPNFreeAgentRaw[]
+	leagueScoringFromESPN: ScoringSettings | null
+}> {
+	const leagueId = (input.leagueId || process.env.ESPN_LEAGUE_ID || '').trim()
+	const swid = (input.swid || process.env.ESPN_SWID || '').trim()
+	const espnS2 = (input.espnS2 || process.env.ESPN_S2 || '').trim()
+	const season = input.season || getESPNSeasonYear()
+
+	if (!leagueId) {
+		throw new Error('ESPN League ID is required.')
+	}
+
+	const filter = JSON.stringify({
+		players: {
+			filterStatus: { value: ['FREEAGENT', 'WAIVERS'] },
+			limit,
+			sortPercOwned: { sortPriority: 1, sortAsc: false },
+		},
+	})
+
+	const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/${season}/segments/0/leagues/${encodeURIComponent(leagueId)}?view=kona_player_info&view=mSettings`
+
+	const headers: Record<string, string> = {
+		Accept: 'application/json',
+		'x-fantasy-filter': filter,
+	}
+	if (swid && espnS2) {
+		const formattedSwid = swid.startsWith('{') ? swid : `{${swid}}`
+		headers.Cookie = `SWID=${formattedSwid}; espn_s2=${espnS2}`
+	}
+
+	const response = await fetch(url, {
+		headers,
+		cache: 'no-store',
+	})
+
+	if (response.status === 401 || response.status === 403) {
+		throw new Error('ESPN returned Unauthorized. Check your SWID and espn_s2 cookies.')
+	}
+	if (!response.ok) {
+		throw new Error(`ESPN Free Agents API returned status ${response.status}`)
+	}
+
+	const data = (await response.json()) as {
+		players?: ESPNRawKonaPlayerEntry[]
+		settings?: {
+			scoringSettings?: {
+				scoringItems?: Array<{ statId: number; points: number }>
+			}
+		}
+	}
+
+	const freeAgents: ESPNFreeAgentRaw[] = (data.players ?? [])
+		.filter((entry) => entry?.player?.fullName)
+		.map((entry) => {
+			const p = entry.player!
+			const posLabel = ESPN_POSITION_LABELS[p.defaultPositionId ?? 1] || 'F'
+			const positionGroup: 'F' | 'D' | 'G' = posLabel === 'G' ? 'G' : posLabel === 'D' ? 'D' : 'F'
+
+			return {
+				espnPlayerId: entry.id,
+				fullName: p.fullName!,
+				proTeamAbbrev: ESPN_PRO_TEAM_TO_NHL_ABBREV[p.proTeamId ?? 0] || 'FA',
+				defaultPosition: posLabel,
+				positionGroup,
+				availabilityStatus: entry.status || 'FREEAGENT',
+				injuryStatus: p.injuryStatus || 'ACTIVE',
+				percentOwned: Number((p.ownership?.percentOwned ?? 0).toFixed(1)),
+				percentChange: Number((p.ownership?.percentChange ?? 0).toFixed(2)),
+			}
+		})
+
+	return {
+		leagueId,
+		freeAgents,
+		leagueScoringFromESPN: parseESPNScoringItems(data.settings?.scoringSettings?.scoringItems),
 	}
 }

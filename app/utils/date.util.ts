@@ -28,14 +28,14 @@ class DateServicePrototype {
 		return `${startYear}${startYear + 1}`
 	}
 
-	getThisWeekRange(): { startDate: Date; endDate: Date; startDateStr: string; endDateStr: string } {
+	getWeekRange(weekOffset = 0): { startDate: Date; endDate: Date; startDateStr: string; endDateStr: string } {
 		const todayEasternKey = this.getEasternDateKey(new Date())
 		const [year, month, day] = todayEasternKey.split('-').map(Number)
 		const todayCalendarUTC = new Date(Date.UTC(year, month - 1, day))
 		const dayOfWeek = todayCalendarUTC.getUTCDay() // 0 = Sun, 1 = Mon, ...
 		const daysSinceMonday = (dayOfWeek + 6) % 7
 
-		const startDateStr = addDaysToDateKey(todayEasternKey, -daysSinceMonday)
+		const startDateStr = addDaysToDateKey(todayEasternKey, -daysSinceMonday + weekOffset * 7)
 		const endDateStr = addDaysToDateKey(startDateStr, 6)
 
 		const [sy, sm, sd] = startDateStr.split('-').map(Number)
@@ -47,6 +47,10 @@ class DateServicePrototype {
 			startDateStr,
 			endDateStr,
 		}
+	}
+
+	getThisWeekRange(): { startDate: Date; endDate: Date; startDateStr: string; endDateStr: string } {
+		return this.getWeekRange(0)
 	}
 
 	convertToReadableDateFromUTC(startTimeUTC: string): string {

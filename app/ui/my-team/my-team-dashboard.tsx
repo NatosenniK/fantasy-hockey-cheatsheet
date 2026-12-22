@@ -12,6 +12,7 @@ import {
 	faChevronUp,
 	faSliders,
 	faTrophy,
+	faUserPlus,
 } from '@fortawesome/free-solid-svg-icons'
 import {
 	ESPNCredentialsInput,
@@ -30,6 +31,7 @@ import { useScoring } from '@/app/context/scoring-context'
 import { PlayerHeadshot } from '../visuals/headshot'
 import NHLTeamLogo from '../visuals/team-logo'
 import { ESPNConnectModal, ESPNConnectionForm, ESPN_STORAGE_KEY, StoredESPNConfig } from './espn-connect-modal'
+import FreeAgentsPanel from './free-agents-panel'
 import { IceEdgeCrest } from '../visuals/site-logo'
 
 function readStoredESPNConfig(): StoredESPNConfig {
@@ -835,16 +837,25 @@ export default function MyTeamDashboard() {
 	const [needsSetup, setNeedsSetup] = useState<boolean>(false)
 	const [loading, setLoading] = useState<boolean>(true)
 	const [error, setError] = useState<string | null>(null)
-	const [activeTab, setActiveTab] = useState<'my-team' | 'opponent' | 'standings'>(() => {
+	const [activeTab, setActiveTab] = useState<'my-team' | 'opponent' | 'standings' | 'free-agents'>(() => {
 		if (typeof window !== 'undefined') {
 			const params = new URLSearchParams(window.location.search)
-			if (params.get('tab') === 'standings') return 'standings'
+			const tab = params.get('tab')
+			if (tab === 'standings') return 'standings'
+			if (tab === 'free-agents') return 'free-agents'
 		}
 		return 'my-team'
 	})
 	const [selectedTeamId, setSelectedTeamId] = useState<number | undefined>(undefined)
 	const [connectModalOpen, setConnectModalOpen] = useState<boolean>(false)
 	const [goalieStartsOverrides, setGoalieStartsOverrides] = useState<Record<number, number | null>>({})
+	const [storedConfigVersion, setStoredConfigVersion] = useState(0)
+
+	const storedCredentials = useMemo(() => {
+		void storedConfigVersion
+		const stored = readStoredESPNConfig()
+		return stored.leagueId ? stored : undefined
+	}, [storedConfigVersion])
 
 	const loadTeamData = useCallback(
 		async (overrideCreds?: ESPNCredentialsInput, teamIdOverride?: number, shouldImportScoring = false) => {
@@ -916,6 +927,7 @@ export default function MyTeamDashboard() {
 			)
 		}
 		setGoalieStartsOverrides({})
+		setStoredConfigVersion((v) => v + 1)
 		loadTeamData(config, undefined, importScoring)
 	}
 
@@ -924,6 +936,7 @@ export default function MyTeamDashboard() {
 			window.localStorage.removeItem(ESPN_STORAGE_KEY)
 		}
 		setGoalieStartsOverrides({})
+		setStoredConfigVersion((v) => v + 1)
 		loadTeamData({})
 	}
 
@@ -1387,9 +1400,21 @@ export default function MyTeamDashboard() {
 									<span>League Standings</span>
 								</button>
 							)}
+							<button
+								type="button"
+								onClick={() => setActiveTab('free-agents')}
+								className={`px-4 py-2 rounded-full text-sm font-medium transition-all flex items-center gap-1.5 ${
+									activeTab === 'free-agents'
+										? 'glass-button-primary text-white'
+										: 'text-slate-300 hover:text-white hover:bg-white/10'
+								}`}
+							>
+								<FontAwesomeIcon icon={faUserPlus} className="h-3.5 w-3.5 text-emerald-300" />
+								<span>Free Agents</span>
+							</button>
 						</div>
 
-						{activeTab !== 'standings' && (
+						{activeTab !== 'standings' && activeTab !== 'free-agents' && (
 							<p className="text-xs text-slate-400">
 								Click any player row for per-game matchups or goalie start overrides.
 							</p>
@@ -1408,6 +1433,8 @@ export default function MyTeamDashboard() {
 								loadTeamData(undefined, teamId)
 							}}
 						/>
+					) : activeTab === 'free-agents' ? (
+						<FreeAgentsPanel credentials={storedCredentials} myRoster={computedMyTeam.roster} />
 					) : (
 						<>
 							<RosterTableSection

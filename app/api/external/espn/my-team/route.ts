@@ -48,10 +48,11 @@ function projectRosterFromBulk(
 	const todayEasternKey = DateService.getEasternDateKey()
 	const projectedPlayers: ProjectedRosterPlayer[] = rawRoster.map((entry) => {
 		const isGoalie = entry.defaultPosition === 'G'
+		const isDefense = entry.defaultPosition === 'D'
 		const actualWeekPoints = RoundingService.roundToDecimal(playerPointsMap.get(entry.espnPlayerId) ?? 0, 2)
 		const matchedPlayer =
 			entry.proTeamAbbrev !== 'FA'
-				? matchAndBuildBulkPlayer(bulkSnapshot, entry.fullName, entry.proTeamAbbrev, isGoalie)
+				? matchAndBuildBulkPlayer(bulkSnapshot, entry.fullName, entry.proTeamAbbrev, isGoalie, isDefense)
 				: null
 
 		if (!matchedPlayer) {

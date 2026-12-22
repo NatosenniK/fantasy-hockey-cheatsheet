@@ -68,8 +68,8 @@ export interface LeagueBulkSnapshot {
 let bulkSnapshotCache: { fetchedAt: number; data: LeagueBulkSnapshot } | null = null
 let bulkSnapshotInFlight: Promise<LeagueBulkSnapshot> | null = null
 
-let weeklyScheduleCache: { weekKey: string; fetchedAt: number; map: Map<string, Games> } | null = null
-let weeklyScheduleInFlight: Promise<Map<string, Games>> | null = null
+const weeklyScheduleCacheByWeek = new Map<string, { fetchedAt: number; map: Map<string, Games> }>()
+const weeklyScheduleInFlightByWeek = new Map<string, Promise<Map<string, Games>>>()
 
 export function normalizePlayerName(name: string): string {
 	return name
@@ -234,22 +234,20 @@ export async function fetchLeagueBulkSnapshot(): Promise<LeagueBulkSnapshot> {
 	return bulkSnapshotInFlight
 }
 
-export async function fetchWeeklyScheduleByTeam(): Promise<Map<string, Games>> {
-	const { startDateStr, endDateStr } = DateService.getThisWeekRange()
+export async function fetchWeeklyScheduleByTeam(weekOffset = 0): Promise<Map<string, Games>> {
+	const { startDateStr, endDateStr } = DateService.getWeekRange(weekOffset)
 
-	if (
-		weeklyScheduleCache &&
-		weeklyScheduleCache.weekKey === startDateStr &&
-		Date.now() - weeklyScheduleCache.fetchedAt < SCHEDULE_LIVE_CACHE_TTL_MS
-	) {
-		return weeklyScheduleCache.map
+	const cached = weeklyScheduleCacheByWeek.get(startDateStr)
+	if (cached && Date.now() - cached.fetchedAt < SCHEDULE_LIVE_CACHE_TTL_MS) {
+		return cached.map
 	}
 
-	if (weeklyScheduleInFlight) {
-		return weeklyScheduleInFlight
+	const existing = weeklyScheduleInFlightByWeek.get(startDateStr)
+	if (existing) {
+		return existing
 	}
 
-	weeklyScheduleInFlight = (async () => {
+	const promise = (async () => {
 		try {
 			const res = await fetchNHLWithRetry(`${webApiBaseUrl}/schedule/${startDateStr}`, {
 				cache: 'no-store',
@@ -280,15 +278,33 @@ export async function fetchWeeklyScheduleByTeam(): Promise<Map<string, Games>> {
 						gameState: rawGame.gameState,
 						homeTeam: {
 							abbrev: homeAbbrev,
-							commonName: { default: rawGame.homeTeam?.commonName?.default || rawGame.homeTeam?.placeName?.default || homeAbbrev },
-							logo: rawGame.homeTeam?.logo || `https://assets.nhle.com/logos/nhl/svg/${homeAbbrev}_light.svg`,
-							darkLogo: rawGame.homeTeam?.darkLogo || `https://assets.nhle.com/logos/nhl/svg/${homeAbbrev}_dark.svg`,
+							commonName: {
+								default:
+									rawGame.homeTeam?.commonName?.default ||
+									rawGame.homeTeam?.placeName?.default ||
+									homeAbbrev,
+							},
+							logo:
+								rawGame.homeTeam?.logo ||
+								`https://assets.nhle.com/logos/nhl/svg/${homeAbbrev}_light.svg`,
+							darkLogo:
+								rawGame.homeTeam?.darkLogo ||
+								`https://assets.nhle.com/logos/nhl/svg/${homeAbbrev}_dark.svg`,
 						},
 						awayTeam: {
 							abbrev: awayAbbrev,
-							commonName: { default: rawGame.awayTeam?.commonName?.default || rawGame.awayTeam?.placeName?.default || awayAbbrev },
-							logo: rawGame.awayTeam?.logo || `https://assets.nhle.com/logos/nhl/svg/${awayAbbrev}_light.svg`,
-							darkLogo: rawGame.awayTeam?.darkLogo || `https://assets.nhle.com/logos/nhl/svg/${awayAbbrev}_dark.svg`,
+							commonName: {
+								default:
+									rawGame.awayTeam?.commonName?.default ||
+									rawGame.awayTeam?.placeName?.default ||
+									awayAbbrev,
+							},
+							logo:
+								rawGame.awayTeam?.logo ||
+								`https://assets.nhle.com/logos/nhl/svg/${awayAbbrev}_light.svg`,
+							darkLogo:
+								rawGame.awayTeam?.darkLogo ||
+								`https://assets.nhle.com/logos/nhl/svg/${awayAbbrev}_dark.svg`,
 						},
 					}
 
@@ -302,43 +318,61 @@ export async function fetchWeeklyScheduleByTeam(): Promise<Map<string, Games>> {
 				}
 			}
 
-			weeklyScheduleCache = { weekKey: startDateStr, fetchedAt: Date.now(), map }
+			weeklyScheduleCacheByWeek.set(startDateStr, { fetchedAt: Date.now(), map })
 			return map
 		} finally {
-			weeklyScheduleInFlight = null
+			weeklyScheduleInFlightByWeek.delete(startDateStr)
 		}
 	})()
 
-	return weeklyScheduleInFlight
+	weeklyScheduleInFlightByWeek.set(startDateStr, promise)
+	return promise
 }
 
-function matchPlayerInBulkMap<T extends { teamAbbrevs: string }>(
+function matchPlayerInBulkMap<T extends { teamAbbrevs: string; positionCode?: string }>(
 	byNormName: Map<string, T[]>,
 	fullName: string,
 	proTeamAbbrev: string,
+	preferDefense?: boolean,
 ): T | null {
+	const matchesPos = (p: T) =>
+		preferDefense === undefined || p.positionCode === undefined
+			? true
+			: preferDefense
+				? p.positionCode === 'D'
+				: p.positionCode !== 'D'
+
 	const normTarget = normalizePlayerName(fullName)
 	const exactList = byNormName.get(normTarget)
 	if (exactList && exactList.length > 0) {
+		const exactTeamPos = exactList.find((p) => (p.teamAbbrevs || '').includes(proTeamAbbrev) && matchesPos(p))
+		if (exactTeamPos) return exactTeamPos
 		const teamMatch = exactList.find((p) => (p.teamAbbrevs || '').includes(proTeamAbbrev))
-		return teamMatch ?? exactList[0]
+		if (teamMatch) return teamMatch
+		const posMatch = exactList.find(matchesPos)
+		return posMatch ?? exactList[0]
 	}
 
-	// Fuzzy match on last name + first initial + same NHL team (handles Mitch/Mitchell, Matt/Matthew, accents, etc.)
+	// Fuzzy match on last name + first initial + same NHL team (respecting D vs F to avoid Elias Pettersson collisions!)
 	const targetParts = normTarget.split(' ')
 	const targetLast = targetParts[targetParts.length - 1]
 	const targetFirstInit = targetParts[0]?.[0]
 	if (!targetLast || !targetFirstInit) return null
 
+	let fallbackCandidate: T | null = null
 	for (const [normKey, list] of byNormName.entries()) {
 		const parts = normKey.split(' ')
 		if (parts[parts.length - 1] === targetLast && parts[0]?.[0] === targetFirstInit) {
-			const teamMatch = list.find((p) => (p.teamAbbrevs || '').includes(proTeamAbbrev))
-			if (teamMatch) return teamMatch
+			const teamPosMatch = list.find((p) => (p.teamAbbrevs || '').includes(proTeamAbbrev) && matchesPos(p))
+			if (teamPosMatch) return teamPosMatch
+			if (!fallbackCandidate) {
+				const teamMatch = list.find((p) => (p.teamAbbrevs || '').includes(proTeamAbbrev))
+				if (teamMatch && preferDefense === undefined) fallbackCandidate = teamMatch
+			}
 		}
 	}
 
-	return null
+	return fallbackCandidate
 }
 
 export function matchAndBuildBulkPlayer(
@@ -346,6 +380,7 @@ export function matchAndBuildBulkPlayer(
 	fullName: string,
 	proTeamAbbrev: string,
 	isGoalie: boolean,
+	isDefense?: boolean,
 ): {
 	nhlPlayerId: number
 	teamAbbrev: string
@@ -474,7 +509,7 @@ export function matchAndBuildBulkPlayer(
 		}
 	}
 
-	const skater = matchPlayerInBulkMap(snapshot.skatersByNormName, fullName, proTeamAbbrev)
+	const skater = matchPlayerInBulkMap(snapshot.skatersByNormName, fullName, proTeamAbbrev, isDefense)
 	if (!skater) return null
 
 	const teamAbbrev = getLatestTeamFromAbbrevs(skater.teamAbbrevs, proTeamAbbrev)

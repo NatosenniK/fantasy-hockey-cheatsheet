@@ -104,3 +104,39 @@ export interface ESPNMyTeamResponse {
 	leagueTeamMetrics: LeagueTeamMetrics
 	usingEnvCredentials: boolean
 }
+
+export interface ESPNFreeAgentRaw {
+	espnPlayerId: number
+	fullName: string
+	proTeamAbbrev: string
+	defaultPosition: string
+	positionGroup: 'F' | 'D' | 'G'
+	availabilityStatus: 'FREEAGENT' | 'WAIVERS' | string
+	injuryStatus: string
+	percentOwned: number
+	percentChange: number
+}
+
+export interface ProjectedFreeAgent {
+	espn: ESPNFreeAgentRaw
+	nhlPlayerId: number
+	playerProfile: PlayerProfile
+	recentPerformance: GameLogs
+	realtimeStats: SkaterRealtimeStats | null
+	nextWeekGames: Games
+	nextWeekProjectedPoints: number
+	nextWeekGameProjections: GameProjection[]
+	hasBackToBackNextWeek: boolean
+	projectionBreakdown: ProjectionBreakdown
+	hotFormDelta: number
+}
+
+export interface ESPNFreeAgentsResponse {
+	leagueId: string
+	nextWeekRange: {
+		startDateStr: string
+		endDateStr: string
+	}
+	freeAgents: ProjectedFreeAgent[]
+	leagueTeamMetrics: LeagueTeamMetrics
+}
