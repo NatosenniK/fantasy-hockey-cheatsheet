@@ -4,17 +4,21 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
 	faArrowsRotate,
+	faCalendarCheck,
 	faChevronDown,
 	faChevronUp,
 	faFire,
 	faSearch,
+	faTag,
 	faUserPlus,
 } from '@fortawesome/free-solid-svg-icons'
 import {
 	ESPNCredentialsInput,
 	ESPNFreeAgentsResponse,
+	PlayoffScheduleGrade,
 	ProjectedFreeAgent,
 	ProjectedRosterPlayer,
+	TradeSignalType,
 	isESPNPlayerRuledOut,
 } from '@/app/lib/api/external/espn/espn.types'
 import { ScoringSettings } from '@/app/lib/config'
@@ -27,7 +31,52 @@ import { PlayerHeadshot } from '../visuals/headshot'
 import NHLTeamLogo from '../visuals/team-logo'
 
 type PositionFilter = 'ALL' | 'F' | 'D' | 'G'
-type SortMode = 'nextWeek' | 'seasonAvg' | 'recentAvg' | 'hotForm' | 'percentOwned'
+type SignalFilter = 'ALL' | 'buy-low' | 'playoff-gem'
+type SortMode = 'nextWeek' | 'buyLow' | 'playoffFP' | 'seasonAvg' | 'recentAvg' | 'hotForm' | 'percentOwned'
+
+function PlayoffGradeBadge({ grade }: { grade: PlayoffScheduleGrade }) {
+	const styles: Record<PlayoffScheduleGrade, string> = {
+		'A+': 'bg-emerald-500/25 text-emerald-200 border-emerald-400/45 shadow-[0_0_8px_rgba(52,211,153,0.2)]',
+		A: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30',
+		B: 'bg-sky-500/15 text-sky-300 border-sky-400/30',
+		C: 'bg-amber-500/15 text-amber-300 border-amber-400/30',
+		D: 'bg-rose-500/20 text-rose-300 border-rose-400/35',
+	}
+	return (
+		<span
+			className={`inline-flex items-center justify-center min-w-[26px] px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${styles[grade]}`}
+		>
+			{grade}
+		</span>
+	)
+}
+
+function FASignalBadge({ signal }: { signal: TradeSignalType }) {
+	if (signal === 'buy-low') {
+		return (
+			<span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
+				<FontAwesomeIcon icon={faTag} className="h-2.5 w-2.5" />
+				Buy-Low
+			</span>
+		)
+	}
+	if (signal === 'playoff-gem') {
+		return (
+			<span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/35">
+				<FontAwesomeIcon icon={faCalendarCheck} className="h-2.5 w-2.5" />
+				Playoff Gem
+			</span>
+		)
+	}
+	if (signal === 'sell-high') {
+		return (
+			<span className="inline-flex items-center text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30">
+				Hot S%
+			</span>
+		)
+	}
+	return null
+}
 
 function recalculateFreeAgent(
 	fa: ProjectedFreeAgent,
@@ -56,6 +105,20 @@ function recalculateFreeAgent(
 				)
 			: 0
 
+	const expectedPlayoffGames = isGoalie
+		? Math.max(
+				0,
+				Math.min(
+					fa.playoffGamesTotal - fa.playoffBackToBacks * 0.65,
+					fa.playoffGamesTotal * ((calc.projectionBreakdown.startShare ?? 45) / 100),
+				),
+			)
+		: fa.playoffGamesTotal
+	const projectedPlayoffPoints = RoundingService.roundToDecimal(
+		calc.projectionBreakdown.projectedPerGame * expectedPlayoffGames,
+		1,
+	)
+
 	return {
 		...fa,
 		nextWeekProjectedPoints: ruledOut ? 0 : calc.expectedWeeklyPointTotal,
@@ -64,6 +127,7 @@ function recalculateFreeAgent(
 			: calc.gameProjections,
 		projectionBreakdown: calc.projectionBreakdown,
 		hotFormDelta,
+		projectedPlayoffPoints,
 	}
 }
 
@@ -80,10 +144,12 @@ export default function FreeAgentsPanel({
 	const [error, setError] = useState<string | null>(null)
 
 	const [posFilter, setPosFilter] = useState<PositionFilter>('ALL')
+	const [signalFilter, setSignalFilter] = useState<SignalFilter>('ALL')
 	const [sortMode, setSortMode] = useState<SortMode>('nextWeek')
 	const [searchQuery, setSearchQuery] = useState<string>('')
 	const [hideInjured, setHideInjured] = useState<boolean>(true)
 	const [minThreeGames, setMinThreeGames] = useState<boolean>(false)
+	const [onlyTopPlayoffSched, setOnlyTopPlayoffSched] = useState<boolean>(false)
 	const [dropCandidateId, setDropCandidateId] = useState<string>('')
 	const [expandedId, setExpandedId] = useState<number | null>(null)
 
@@ -145,10 +211,21 @@ export default function FreeAgentsPanel({
 		return computedFreeAgents
 			.filter((fa) => {
 				if (posFilter !== 'ALL' && fa.espn.positionGroup !== posFilter) return false
+				if (signalFilter === 'buy-low' && fa.signal !== 'buy-low') return false
+				if (
+					signalFilter === 'playoff-gem' &&
+					fa.signal !== 'playoff-gem' &&
+					fa.playoffScheduleGrade !== 'A+'
+				) {
+					return false
+				}
 				if (hideInjured && isESPNPlayerRuledOut({ isIR: false, injuryStatus: fa.espn.injuryStatus })) {
 					return false
 				}
 				if (minThreeGames && fa.nextWeekGames.length < 3) return false
+				if (onlyTopPlayoffSched && fa.playoffScheduleGrade !== 'A+' && fa.playoffScheduleGrade !== 'A') {
+					return false
+				}
 				if (q) {
 					const nameMatch = fa.espn.fullName.toLowerCase().includes(q)
 					const teamMatch = fa.espn.proTeamAbbrev.toLowerCase().includes(q)
@@ -158,6 +235,13 @@ export default function FreeAgentsPanel({
 			})
 			.sort((a, b) => {
 				switch (sortMode) {
+					case 'buyLow':
+						return b.buyLowScore - a.buyLowScore
+					case 'playoffFP':
+						return (
+							b.projectedPlayoffPoints - a.projectedPlayoffPoints ||
+							b.playoffGamesTotal - a.playoffGamesTotal
+						)
 					case 'seasonAvg':
 						return b.projectionBreakdown.seasonAvgPerGame - a.projectionBreakdown.seasonAvgPerGame
 					case 'recentAvg':
@@ -172,7 +256,16 @@ export default function FreeAgentsPanel({
 				}
 			})
 			.slice(0, 60)
-	}, [computedFreeAgents, posFilter, hideInjured, minThreeGames, searchQuery, sortMode])
+	}, [
+		computedFreeAgents,
+		posFilter,
+		signalFilter,
+		hideInjured,
+		minThreeGames,
+		onlyTopPlayoffSched,
+		searchQuery,
+		sortMode,
+	])
 
 	if (loading && !data) {
 		return (
@@ -234,22 +327,47 @@ export default function FreeAgentsPanel({
 			{/* Filter & Drop/Add Control Panel */}
 			<div className="glass-panel rounded-2xl p-4 mb-5 space-y-3.5">
 				<div className="flex flex-wrap items-center justify-between gap-3">
-					{/* Position Filter */}
-					<div className="glass-pill rounded-full p-1 inline-flex items-center gap-1">
-						{(['ALL', 'F', 'D', 'G'] as PositionFilter[]).map((pos) => (
-							<button
-								key={pos}
-								type="button"
-								onClick={() => setPosFilter(pos)}
-								className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
-									posFilter === pos
-										? 'glass-button-primary text-white'
-										: 'text-slate-300 hover:text-white hover:bg-white/10'
-								}`}
-							>
-								{pos === 'ALL' ? 'All Pos' : pos}
-							</button>
-						))}
+					{/* Position & Signal Filters */}
+					<div className="flex flex-wrap items-center gap-2">
+						<div className="glass-pill rounded-full p-1 inline-flex items-center gap-1">
+							{(['ALL', 'F', 'D', 'G'] as PositionFilter[]).map((pos) => (
+								<button
+									key={pos}
+									type="button"
+									onClick={() => setPosFilter(pos)}
+									className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+										posFilter === pos
+											? 'glass-button-primary text-white'
+											: 'text-slate-300 hover:text-white hover:bg-white/10'
+									}`}
+								>
+									{pos === 'ALL' ? 'All Pos' : pos}
+								</button>
+							))}
+						</div>
+
+						<div className="glass-pill rounded-full p-1 inline-flex flex-wrap items-center gap-1">
+							{(
+								[
+									{ id: 'ALL', label: 'All FAs' },
+									{ id: 'buy-low', label: 'Buy-Low Bounce-Back' },
+									{ id: 'playoff-gem', label: 'Playoff Gems' },
+								] as const
+							).map((sig) => (
+								<button
+									key={sig.id}
+									type="button"
+									onClick={() => setSignalFilter(sig.id)}
+									className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+										signalFilter === sig.id
+											? 'glass-button-primary text-white'
+											: 'text-slate-300 hover:text-white hover:bg-white/10'
+									}`}
+								>
+									{sig.label}
+								</button>
+							))}
+						</div>
 					</div>
 
 					{/* Sort Selector */}
@@ -262,6 +380,12 @@ export default function FreeAgentsPanel({
 						>
 							<option value="nextWeek" className="bg-slate-900">
 								Next Week Proj
+							</option>
+							<option value="buyLow" className="bg-slate-900">
+								Buy-Low Upside
+							</option>
+							<option value="playoffFP" className="bg-slate-900">
+								Playoff Proj FP
 							</option>
 							<option value="seasonAvg" className="bg-slate-900">
 								Season FP/G
@@ -316,7 +440,7 @@ export default function FreeAgentsPanel({
 					</div>
 
 					{/* Quick Toggles */}
-					<div className="flex flex-wrap items-center justify-start md:justify-end gap-4 text-xs text-slate-300">
+					<div className="flex flex-wrap items-center justify-start md:justify-end gap-3.5 text-xs text-slate-300">
 						<label className="flex items-center gap-1.5 cursor-pointer select-none">
 							<input
 								type="checkbox"
@@ -335,6 +459,15 @@ export default function FreeAgentsPanel({
 							/>
 							<span>3+ GP Next Wk</span>
 						</label>
+						<label className="flex items-center gap-1.5 cursor-pointer select-none">
+							<input
+								type="checkbox"
+								checked={onlyTopPlayoffSched}
+								onChange={(e) => setOnlyTopPlayoffSched(e.target.checked)}
+								className="rounded border-white/20 bg-slate-900 text-emerald-400"
+							/>
+							<span>A+ / A Playoffs</span>
+						</label>
 					</div>
 				</div>
 			</div>
@@ -347,6 +480,7 @@ export default function FreeAgentsPanel({
 							<tr>
 								<th className="px-3.5 py-3 text-left">Player</th>
 								<th className="px-3.5 py-3 text-left">Next Week Schedule</th>
+								<th className="px-3.5 py-3 text-center">Playoffs</th>
 								<th className="px-3.5 py-3 text-right hidden sm:table-cell">Season</th>
 								<th className="px-3.5 py-3 text-right hidden md:table-cell">Recent (21d)</th>
 								<th className="px-3.5 py-3 text-right hidden lg:table-cell">% Own</th>
@@ -362,7 +496,7 @@ export default function FreeAgentsPanel({
 							{filteredFreeAgents.length === 0 ? (
 								<tr>
 									<td
-										colSpan={selectedDropPlayer ? 7 : 6}
+										colSpan={selectedDropPlayer ? 8 : 7}
 										className="px-4 py-8 text-center text-sm text-slate-400"
 									>
 										No free agents match your current filters.
@@ -422,6 +556,7 @@ export default function FreeAgentsPanel({
 																				: fa.espn.injuryStatus}
 																	</span>
 																)}
+																<FASignalBadge signal={fa.signal} />
 															</div>
 															<div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
 																<NHLTeamLogo
@@ -479,6 +614,20 @@ export default function FreeAgentsPanel({
 																{gp.isHome ? 'vs' : '@'} {gp.opponentAbbrev}
 															</span>
 														))}
+													</div>
+												</td>
+
+												<td className="px-3.5 py-3 text-center">
+													<div className="flex flex-col items-center gap-0.5">
+														<div className="flex items-center gap-1.5">
+															<PlayoffGradeBadge grade={fa.playoffScheduleGrade} />
+															<span className="text-xs font-bold text-white">
+																{fa.playoffGamesTotal} GP
+															</span>
+														</div>
+														<div className="text-[10px] text-slate-400">
+															{fa.projectedPlayoffPoints.toFixed(1)} FP
+														</div>
 													</div>
 												</td>
 
@@ -564,8 +713,38 @@ export default function FreeAgentsPanel({
 
 											{isExpanded && (
 												<tr className="bg-slate-950/45">
-													<td colSpan={selectedDropPlayer ? 7 : 6} className="px-4 py-4">
+													<td colSpan={selectedDropPlayer ? 8 : 7} className="px-4 py-4">
 														<div className="flex flex-col gap-3">
+															{fa.signalReasons.length > 0 && (
+																<div className="flex flex-wrap items-center gap-2 text-xs bg-white/[0.04] border border-white/10 rounded-xl px-3 py-2">
+																	<FASignalBadge signal={fa.signal} />
+																	{fa.signalReasons.map((reason, idx) => (
+																		<span
+																			key={idx}
+																			className="text-slate-200 bg-white/[0.06] border border-white/10 rounded-full px-2.5 py-0.5"
+																		>
+																			{reason}
+																		</span>
+																	))}
+																	{data?.playoffRounds && data.playoffRounds.length > 0 && (
+																		<span className="text-slate-400 ml-auto">
+																			Playoffs:{' '}
+																			{data.playoffRounds
+																				.map(
+																					(r) =>
+																						`R${r.roundNumber}: ${fa.playoffGamesByRound[r.roundNumber] ?? 0} GP`,
+																				)
+																				.join(' • ')}{' '}
+																			(
+																			<strong className="text-sky-300">
+																				{fa.projectedPlayoffPoints.toFixed(1)} FP
+																			</strong>
+																			)
+																		</span>
+																	)}
+																</div>
+															)}
+
 															<div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
 																<span>
 																	Season Avg:{' '}
@@ -586,6 +765,28 @@ export default function FreeAgentsPanel({
 																		FP/G
 																	</strong>
 																</span>
+																{!isGoalie &&
+																	fa.shootingPct !== null &&
+																	fa.shotsPerGame !== null && (
+																		<>
+																			<span className="text-slate-500">•</span>
+																			<span>
+																				Shooting:{' '}
+																				<strong
+																					className={
+																						(fa.shootingPctDelta ?? 0) <= -2.5
+																							? 'text-emerald-300'
+																							: (fa.shootingPctDelta ?? 0) >= 6.5
+																								? 'text-amber-300'
+																								: 'text-white'
+																					}
+																				>
+																					{fa.shootingPct}% S%
+																				</strong>{' '}
+																				on {fa.shotsPerGame} SOG/G
+																			</span>
+																		</>
+																	)}
 																{!isGoalie && fa.projectionBreakdown.hasRealtimePeripherals && (
 																	<>
 																		<span className="text-slate-500">•</span>

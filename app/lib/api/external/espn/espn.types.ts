@@ -139,6 +139,18 @@ export interface ProjectedFreeAgent {
 	hasBackToBackNextWeek: boolean
 	projectionBreakdown: ProjectionBreakdown
 	hotFormDelta: number
+	gamesPlayed: number
+	shotsPerGame: number | null
+	shootingPct: number | null
+	shootingPctDelta: number | null
+	playoffGamesTotal: number
+	playoffGamesByRound: Record<number, number>
+	playoffBackToBacks: number
+	playoffScheduleGrade: PlayoffScheduleGrade
+	projectedPlayoffPoints: number
+	signal: TradeSignalType
+	signalReasons: string[]
+	buyLowScore: number
 }
 
 export interface ESPNFreeAgentsResponse {
@@ -147,6 +159,7 @@ export interface ESPNFreeAgentsResponse {
 		startDateStr: string
 		endDateStr: string
 	}
+	playoffRounds: PlayoffRoundInfo[]
 	freeAgents: ProjectedFreeAgent[]
 	leagueTeamMetrics: LeagueTeamMetrics
 }

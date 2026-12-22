@@ -598,6 +598,14 @@ export async function fetchESPNFreeAgents(input: ESPNCredentialsInput = {}, limi
 	leagueId: string
 	freeAgents: ESPNFreeAgentRaw[]
 	leagueScoringFromESPN: ScoringSettings | null
+	scheduleMeta: {
+		scoringPeriodId: number
+		finalScoringPeriod: number
+		matchupPeriodCount: number
+		playoffMatchupPeriodLength: number
+		playoffTeamCount: number
+		matchupPeriods: Record<string, number[]>
+	}
 }> {
 	const leagueId = (input.leagueId || process.env.ESPN_LEAGUE_ID || '').trim()
 	const swid = (input.swid || process.env.ESPN_SWID || '').trim()
@@ -616,7 +624,7 @@ export async function fetchESPNFreeAgents(input: ESPNCredentialsInput = {}, limi
 		},
 	})
 
-	const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/${season}/segments/0/leagues/${encodeURIComponent(leagueId)}?view=kona_player_info&view=mSettings`
+	const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/${season}/segments/0/leagues/${encodeURIComponent(leagueId)}?view=kona_player_info&view=mSettings&view=mStatus`
 
 	const headers: Record<string, string> = {
 		Accept: 'application/json',
@@ -640,8 +648,18 @@ export async function fetchESPNFreeAgents(input: ESPNCredentialsInput = {}, limi
 	}
 
 	const data = (await response.json()) as {
+		scoringPeriodId?: number
+		status?: {
+			finalScoringPeriod?: number
+		}
 		players?: ESPNRawKonaPlayerEntry[]
 		settings?: {
+			scheduleSettings?: {
+				playoffTeamCount?: number
+				matchupPeriodCount?: number
+				playoffMatchupPeriodLength?: number
+				matchupPeriods?: Record<string, number[]>
+			}
 			scoringSettings?: {
 				scoringItems?: Array<{ statId: number; points: number }>
 			}
@@ -668,10 +686,20 @@ export async function fetchESPNFreeAgents(input: ESPNCredentialsInput = {}, limi
 			}
 		})
 
+	const ss = data.settings?.scheduleSettings
+
 	return {
 		leagueId,
 		freeAgents,
 		leagueScoringFromESPN: parseESPNScoringItems(data.settings?.scoringSettings?.scoringItems),
+		scheduleMeta: {
+			scoringPeriodId: data.scoringPeriodId || 1,
+			finalScoringPeriod: data.status?.finalScoringPeriod || 188,
+			matchupPeriodCount: ss?.matchupPeriodCount ?? 22,
+			playoffMatchupPeriodLength: ss?.playoffMatchupPeriodLength ?? 2,
+			playoffTeamCount: ss?.playoffTeamCount ?? 4,
+			matchupPeriods: ss?.matchupPeriods ?? {},
+		},
 	}
 }
 
