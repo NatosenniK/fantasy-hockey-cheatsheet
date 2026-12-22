@@ -9,6 +9,7 @@ export interface ESPNCredentialsInput {
 	espnS2?: string
 	teamId?: number
 	season?: number
+	weekOffset?: number
 }
 
 export interface ESPNRosterPlayerRaw {
@@ -70,6 +71,8 @@ export interface ProjectedRosterPlayer {
 	remainingWeeklyPointTotal: number
 	liveUpdatedProjection: number
 	paceDelta: number | null
+	hasBackToBack: boolean
+	backToBackDates: string[]
 	gameProjections: GameProjection[]
 	remainingGameProjections: GameProjection[]
 	projectionBreakdown: ProjectionBreakdown | null
@@ -95,8 +98,15 @@ export interface ESPNMyTeamResponse {
 	leagueId: string
 	season: number
 	matchupPeriodId: number
+	currentMatchupPeriodId: number
+	weekOffset: number
+	weekRange: {
+		startDateStr: string
+		endDateStr: string
+	}
 	scoringPeriodId: number
 	playoffTeamCount: number
+	lineupSlotCounts: Record<number, number>
 	teams: ESPNTeamSummary[]
 	myTeam: ProjectedTeamData
 	opponentTeam: ProjectedTeamData | null

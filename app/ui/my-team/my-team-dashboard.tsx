@@ -3,16 +3,19 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
+	faArrowRight,
 	faArrowsRotate,
+	faBolt,
+	faCalendarDays,
 	faCheck,
 	faExclamationTriangle,
 	faGear,
-	faLightbulb,
 	faChevronDown,
 	faChevronUp,
 	faSliders,
 	faTrophy,
 	faUserPlus,
+	faWandMagicSparkles,
 } from '@fortawesome/free-solid-svg-icons'
 import {
 	ESPNCredentialsInput,
@@ -27,6 +30,7 @@ import { LeagueTeamMetrics } from '@/app/lib/api/external/nhl/nhl-teams.types'
 import { PlayerStatCalcUtil } from '@/app/utils/calculate-stats.util'
 import { RoundingService } from '@/app/utils/rounding-util'
 import { DateService } from '@/app/utils/date.util'
+import { computeOptimalLineup, OptimalLineupResult } from '@/app/utils/lineup-optimizer.util'
 import { useScoring } from '@/app/context/scoring-context'
 import { PlayerHeadshot } from '../visuals/headshot'
 import NHLTeamLogo from '../visuals/team-logo'
@@ -183,56 +187,199 @@ function recalculateTeam(
 	}
 }
 
-interface StartSitSuggestion {
-	type: 'injury' | 'upgrade'
-	message: string
+function formatShortDate(dateStr: string, includeWeekday = false): string {
+	const [year, month, day] = dateStr.split('-').map(Number)
+	if (!year || !month || !day) return dateStr
+	const date = new Date(Date.UTC(year, month - 1, day, 12, 0, 0))
+	return new Intl.DateTimeFormat('en-US', {
+		timeZone: 'UTC',
+		...(includeWeekday ? { weekday: 'short' } : {}),
+		month: 'short',
+		day: 'numeric',
+	}).format(date)
 }
 
-function buildStartSitSuggestions(roster: ProjectedRosterPlayer[]): StartSitSuggestion[] {
-	const suggestions: StartSitSuggestion[] = []
-	const starters = roster.filter((p) => p.espn.isStarter)
-	const healthyBench = roster.filter(
-		(p) => p.espn.isBench && p.matched && p.espn.injuryStatus === 'ACTIVE' && p.expectedWeeklyPointTotal > 0,
-	)
+const SLOT_SORT_ORDER: Record<string, number> = {
+	C: 1,
+	LW: 2,
+	RW: 3,
+	F: 4,
+	D: 5,
+	UTIL: 6,
+	G: 7,
+}
 
-	for (const s of starters) {
-		if (s.espn.injuryStatus && s.espn.injuryStatus !== 'ACTIVE') {
+function getStarterInjuryWarnings(roster: ProjectedRosterPlayer[]): string[] {
+	const warnings: string[] = []
+	for (const s of roster) {
+		if (s.espn.isStarter && s.espn.injuryStatus && s.espn.injuryStatus !== 'ACTIVE') {
 			const statusLabel = s.espn.injuryStatus.replace(/_/g, ' ')
-			suggestions.push({
-				type: 'injury',
-				message: `${s.espn.fullName} (${s.espn.slotLabel}) is currently listed as ${statusLabel} in an active slot.`,
-			})
+			warnings.push(`${s.espn.fullName} (${s.espn.slotLabel}) is currently listed as ${statusLabel} in an active slot.`)
 		}
 	}
+	return warnings
+}
 
-	const usedStarters = new Set<number>()
-	const sortedBench = [...healthyBench].sort((a, b) => b.expectedWeeklyPointTotal - a.expectedWeeklyPointTotal)
+function OptimalLineupCard({
+	matchupPeriodId,
+	weekOffset,
+	optimalLineup,
+	injuryWarnings,
+	isPreviewActive,
+	onTogglePreview,
+}: {
+	matchupPeriodId: number
+	weekOffset: number
+	optimalLineup: OptimalLineupResult
+	injuryWarnings: string[]
+	isPreviewActive: boolean
+	onTogglePreview: () => void
+}) {
+	const hasSwaps = optimalLineup.swaps.length > 0 && optimalLineup.potentialGain >= 0.05
+	const isNextWeek = weekOffset > 0
 
-	for (const benchPlayer of sortedBench) {
-		const eligibleStarterSlots = new Set(
-			benchPlayer.espn.eligibleSlotIds.filter((id) => id !== 7 && id !== 8 && id !== 9),
-		)
-		const candidates = starters
-			.filter(
-				(s) =>
-					!usedStarters.has(s.espn.espnPlayerId) &&
-					eligibleStarterSlots.has(s.espn.lineupSlotId) &&
-					benchPlayer.expectedWeeklyPointTotal >= s.expectedWeeklyPointTotal + 1.25,
-			)
-			.sort((a, b) => a.expectedWeeklyPointTotal - b.expectedWeeklyPointTotal)
+	if (!isNextWeek && !hasSwaps && injuryWarnings.length === 0) return null
 
-		if (candidates.length > 0) {
-			const weakestStarter = candidates[0]
-			usedStarters.add(weakestStarter.espn.espnPlayerId)
-			const diff = benchPlayer.expectedWeeklyPointTotal - weakestStarter.expectedWeeklyPointTotal
-			suggestions.push({
-				type: 'upgrade',
-				message: `Consider starting ${benchPlayer.espn.fullName} (${benchPlayer.expectedWeeklyPointTotal.toFixed(1)} FP in ${benchPlayer.games.length} GP) over ${weakestStarter.espn.fullName} (${weakestStarter.expectedWeeklyPointTotal.toFixed(1)} FP in ${weakestStarter.games.length} GP) for +${diff.toFixed(1)} projected FP.`,
-			})
-		}
-	}
+	return (
+		<div
+			className={`glass-panel rounded-2xl p-4 sm:p-5 mb-6 border ${
+				isPreviewActive
+					? 'border-emerald-400/45 bg-emerald-950/15'
+					: isNextWeek
+						? 'border-sky-400/30'
+						: 'border-white/10'
+			}`}
+		>
+			<div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+				<div>
+					<div className="flex flex-wrap items-center gap-2">
+						<FontAwesomeIcon
+							icon={faWandMagicSparkles}
+							className={`h-3.5 w-3.5 ${hasSwaps ? 'text-emerald-300' : 'text-sky-300'}`}
+						/>
+						<h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-sky-300">
+							Week {matchupPeriodId} Optimal Lineup Builder
+						</h2>
+						{hasSwaps ? (
+							<span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+								+{optimalLineup.potentialGain.toFixed(1)} FP Available
+							</span>
+						) : (
+							<span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+								Lineup Optimal ✓
+							</span>
+						)}
+					</div>
+					<p className="text-xs text-slate-400 mt-1">
+						Current starters:{' '}
+						<span className="text-slate-200 font-semibold">{optimalLineup.currentTotal.toFixed(1)} FP</span>
+						{' → '}
+						Optimal:{' '}
+						<span className="text-emerald-300 font-semibold">
+							{optimalLineup.optimalTotal.toFixed(1)} FP
+						</span>
+						{' • '}
+						<span>
+							{optimalLineup.optimalExpectedGames.toFixed(1)} Exp GP ({optimalLineup.optimalSkaterGames}{' '}
+							Skater + {optimalLineup.optimalGoalieStarts.toFixed(1)} G)
+						</span>
+						{!isNextWeek && hasSwaps && (
+							<span className="text-slate-400">
+								{' '}
+								• Weekly-lock league: switch to Next Week Prep to set upgrades before Monday lock
+							</span>
+						)}
+					</p>
+				</div>
 
-	return suggestions.slice(0, 5)
+				{hasSwaps && (
+					<button
+						type="button"
+						onClick={onTogglePreview}
+						className={`h-9 px-4 rounded-full text-xs font-semibold transition-all flex items-center gap-2 ${
+							isPreviewActive
+								? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/35'
+								: 'glass-button-primary text-white'
+						}`}
+					>
+						<FontAwesomeIcon icon={faWandMagicSparkles} className="h-3 w-3" />
+						<span>{isPreviewActive ? 'Exit Optimal Preview' : 'Preview Optimal Lineup'}</span>
+					</button>
+				)}
+			</div>
+
+			{injuryWarnings.length > 0 && (
+				<ul className="space-y-2 mb-3">
+					{injuryWarnings.map((warning, idx) => (
+						<li
+							key={idx}
+							className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-200 bg-amber-500/10 border border-amber-400/25 rounded-xl px-3 py-2"
+						>
+							<FontAwesomeIcon
+								icon={faExclamationTriangle}
+								className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-400"
+							/>
+							<span>{warning}</span>
+						</li>
+					))}
+				</ul>
+			)}
+
+			{hasSwaps ? (
+				<div className="space-y-2">
+					{optimalLineup.swaps.map((swap) => (
+						<div
+							key={`${swap.startPlayer.espn.espnPlayerId}-${swap.benchPlayer.espn.espnPlayerId}`}
+							className="glass-card rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+						>
+							<div className="flex flex-wrap items-center gap-2 min-w-0">
+								<span className="glass-pill px-2 py-0.5 rounded-full text-[10px] font-bold uppercase text-sky-200">
+									{swap.slotGroup}
+								</span>
+								<span className="text-emerald-300 font-semibold">
+									Start {swap.startPlayer.espn.fullName}
+								</span>
+								<span className="text-slate-400">
+									({swap.startPlayer.games.length} GP •{' '}
+									{swap.startPlayer.expectedWeeklyPointTotal.toFixed(1)} FP)
+								</span>
+								{swap.startPlayer.hasBackToBack &&
+									(swap.startPlayer.espn.defaultPosition === 'G' ||
+										swap.startPlayer.playerProfile?.position === 'G') && (
+										<span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">
+											B2B
+										</span>
+									)}
+								<FontAwesomeIcon icon={faArrowRight} className="h-3 w-3 text-slate-500 mx-0.5" />
+								<span className="text-slate-300">
+									Bench <span className="text-white font-medium">{swap.benchPlayer.espn.fullName}</span>
+								</span>
+								<span className="text-slate-400">
+									({swap.benchPlayer.games.length} GP •{' '}
+									{swap.benchPlayer.expectedWeeklyPointTotal.toFixed(1)} FP)
+								</span>
+								{swap.benchPlayer.hasBackToBack &&
+									(swap.benchPlayer.espn.defaultPosition === 'G' ||
+										swap.benchPlayer.playerProfile?.position === 'G') && (
+										<span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">
+											B2B
+										</span>
+									)}
+							</div>
+							<span className="font-bold text-emerald-300 shrink-0">
+								+{swap.pointGain.toFixed(1)} FP
+							</span>
+						</div>
+					))}
+				</div>
+			) : (
+				<div className="text-xs sm:text-sm text-slate-300">
+					Your active starters already maximize projected points for Week {matchupPeriodId} under your league&apos;s
+					roster slots and scoring rules.
+				</div>
+			)}
+		</div>
+	)
 }
 
 function InjuryBadge({ status }: { status: string }) {
@@ -301,6 +448,7 @@ function RosterTableSection({
 	hasMatchupStarted,
 	goalieStartsOverrides,
 	onGoalieStartsChange,
+	optimalPreviewMeta,
 }: {
 	title: string
 	players: ProjectedRosterPlayer[]
@@ -309,6 +457,10 @@ function RosterTableSection({
 	hasMatchupStarted: boolean
 	goalieStartsOverrides: Record<number, number | null>
 	onGoalieStartsChange: (espnPlayerId: number, starts: number | null) => void
+	optimalPreviewMeta?: {
+		assignedSlotByPlayerId: Map<number, string>
+		mode: 'starters' | 'bench'
+	}
 }) {
 	const [expandedId, setExpandedId] = useState<number | null>(null)
 
@@ -375,17 +527,41 @@ function RosterTableSection({
 									p.paceDelta !== null &&
 									Math.abs(p.liveUpdatedProjection - p.expectedWeeklyPointTotal) >= 0.1
 
+								const displaySlotLabel = optimalPreviewMeta
+									? optimalPreviewMeta.mode === 'starters'
+										? (optimalPreviewMeta.assignedSlotByPlayerId.get(p.espn.espnPlayerId) ??
+											p.espn.slotLabel)
+										: 'BE'
+									: p.espn.slotLabel
+								const isPromotedInPreview =
+									optimalPreviewMeta?.mode === 'starters' && !p.espn.isStarter
+								const isDemotedInPreview = optimalPreviewMeta?.mode === 'bench' && p.espn.isStarter
+
 								return (
 									<Fragment key={p.espn.espnPlayerId}>
 										<tr
 											onClick={() => setExpandedId(isExpanded ? null : p.espn.espnPlayerId)}
 											className={`cursor-pointer transition-colors ${
-												isExpanded ? 'bg-sky-500/10' : 'hover:bg-white/[0.05]'
+												isExpanded
+													? 'bg-sky-500/10'
+													: isPromotedInPreview
+														? 'bg-emerald-500/[0.07] hover:bg-emerald-500/[0.12]'
+														: isDemotedInPreview
+															? 'bg-amber-500/[0.06] hover:bg-amber-500/[0.11]'
+															: 'hover:bg-white/[0.05]'
 											}`}
 										>
 											<td className="px-3.5 py-3 font-semibold text-slate-300">
-												<span className="glass-pill inline-block min-w-10 text-center px-2 py-0.5 rounded-full text-xs text-slate-200">
-													{p.espn.slotLabel}
+												<span
+													className={`glass-pill inline-block min-w-10 text-center px-2 py-0.5 rounded-full text-xs ${
+														isPromotedInPreview
+															? 'text-emerald-200 border-emerald-400/35'
+															: isDemotedInPreview
+																? 'text-amber-200 border-amber-400/35'
+																: 'text-slate-200'
+													}`}
+												>
+													{displaySlotLabel}
 												</span>
 											</td>
 											<td className="px-3.5 py-3">
@@ -408,6 +584,28 @@ function RosterTableSection({
 																{p.espn.fullName}
 															</span>
 															<InjuryBadge status={p.espn.injuryStatus} />
+															{isGoalie && p.hasBackToBack && (
+																<span
+																	className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/35 uppercase"
+																	title={`Back-to-back games (${p.backToBackDates.map((d) => formatShortDate(d, true)).join(' & ')}) — backup goalie likely takes 1 start`}
+																>
+																	<FontAwesomeIcon
+																		icon={faBolt}
+																		className="h-2.5 w-2.5"
+																	/>
+																	B2B
+																</span>
+															)}
+															{isPromotedInPreview && (
+																<span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 uppercase">
+																	Start ▲
+																</span>
+															)}
+															{isDemotedInPreview && (
+																<span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/35 uppercase">
+																	Bench ▼
+																</span>
+															)}
 														</div>
 														<div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
 															{p.playerProfile?.teamLogo && (
@@ -560,6 +758,26 @@ function RosterTableSection({
 																	({p.remainingGames.length} GP left)
 																</span>
 																<PaceBadge delta={p.paceDelta} />
+															</div>
+														)}
+
+														{isGoalie && p.hasBackToBack && p.backToBackDates.length > 0 && (
+															<div className="flex flex-wrap items-center gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-400/25 rounded-xl px-3 py-2">
+																<FontAwesomeIcon
+																	icon={faBolt}
+																	className="h-3.5 w-3.5 text-amber-400 shrink-0"
+																/>
+																<span>
+																	<strong>Back-to-Back Alert:</strong>{' '}
+																	{p.playerProfile?.currentTeamAbbrev ||
+																		p.espn.proTeamAbbrev}{' '}
+																	plays on consecutive days (
+																	{p.backToBackDates
+																		.map((d) => formatShortDate(d, true))
+																		.join(', ')}
+																	). Starter goalies typically split B2B sets — adjust
+																	expected starts below if needed.
+																</span>
 															</div>
 														)}
 
@@ -847,6 +1065,8 @@ export default function MyTeamDashboard() {
 		return 'my-team'
 	})
 	const [selectedTeamId, setSelectedTeamId] = useState<number | undefined>(undefined)
+	const [weekOffset, setWeekOffset] = useState<0 | 1>(0)
+	const [previewOptimalLineup, setPreviewOptimalLineup] = useState<boolean>(false)
 	const [connectModalOpen, setConnectModalOpen] = useState<boolean>(false)
 	const [goalieStartsOverrides, setGoalieStartsOverrides] = useState<Record<number, number | null>>({})
 	const [storedConfigVersion, setStoredConfigVersion] = useState(0)
@@ -858,7 +1078,12 @@ export default function MyTeamDashboard() {
 	}, [storedConfigVersion])
 
 	const loadTeamData = useCallback(
-		async (overrideCreds?: ESPNCredentialsInput, teamIdOverride?: number, shouldImportScoring = false) => {
+		async (
+			overrideCreds?: ESPNCredentialsInput,
+			teamIdOverride?: number,
+			shouldImportScoring = false,
+			weekOffsetOverride = 0,
+		) => {
 			setLoading(true)
 			setError(null)
 			try {
@@ -876,10 +1101,13 @@ export default function MyTeamDashboard() {
 					response = await fetch('/api/external/espn/my-team', {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({ ...creds, teamId: teamIdOverride }),
+						body: JSON.stringify({ ...creds, teamId: teamIdOverride, weekOffset: weekOffsetOverride }),
 					})
 				} else {
-					const qs = teamIdOverride ? `?teamId=${teamIdOverride}` : ''
+					const params = new URLSearchParams()
+					if (teamIdOverride) params.set('teamId', String(teamIdOverride))
+					if (weekOffsetOverride > 0) params.set('weekOffset', String(weekOffsetOverride))
+					const qs = params.toString() ? `?${params.toString()}` : ''
 					response = await fetch(`/api/external/espn/my-team${qs}`)
 				}
 
@@ -912,8 +1140,16 @@ export default function MyTeamDashboard() {
 	)
 
 	useEffect(() => {
-		loadTeamData()
+		loadTeamData(undefined, undefined, false, 0)
 	}, [loadTeamData])
+
+	const handleSwitchWeek = (nextOffset: 0 | 1) => {
+		if (nextOffset === weekOffset) return
+		setWeekOffset(nextOffset)
+		setPreviewOptimalLineup(false)
+		setGoalieStartsOverrides({})
+		loadTeamData(undefined, selectedTeamId, false, nextOffset)
+	}
 
 	const handleSaveESPNConfig = (config: ESPNCredentialsInput, importScoring: boolean) => {
 		if (typeof window !== 'undefined' && config.leagueId) {
@@ -927,8 +1163,9 @@ export default function MyTeamDashboard() {
 			)
 		}
 		setGoalieStartsOverrides({})
+		setPreviewOptimalLineup(false)
 		setStoredConfigVersion((v) => v + 1)
-		loadTeamData(config, undefined, importScoring)
+		loadTeamData(config, undefined, importScoring, weekOffset)
 	}
 
 	const handleClearLocalConfig = () => {
@@ -936,8 +1173,9 @@ export default function MyTeamDashboard() {
 			window.localStorage.removeItem(ESPN_STORAGE_KEY)
 		}
 		setGoalieStartsOverrides({})
+		setPreviewOptimalLineup(false)
 		setStoredConfigVersion((v) => v + 1)
-		loadTeamData({})
+		loadTeamData({}, undefined, false, weekOffset)
 	}
 
 	const isScoringSyncedWithESPN = useMemo(() => {
@@ -959,67 +1197,171 @@ export default function MyTeamDashboard() {
 		return recalculateTeam(data.opponentTeam, data.leagueTeamMetrics, scoring, goalieStartsOverrides)
 	}, [data, scoring, goalieStartsOverrides])
 
-	const suggestions = useMemo(() => {
+	const optimalLineup = useMemo(() => {
+		if (!computedMyTeam || !data) return null
+		return computeOptimalLineup(computedMyTeam.roster, data.lineupSlotCounts ?? {})
+	}, [computedMyTeam, data])
+
+	const starterInjuryWarnings = useMemo(() => {
 		if (!computedMyTeam) return []
-		return buildStartSitSuggestions(computedMyTeam.roster)
+		return getStarterInjuryWarnings(computedMyTeam.roster)
 	}, [computedMyTeam])
+
+	const isPreviewingOptimal = Boolean(previewOptimalLineup && activeTab === 'my-team' && optimalLineup)
+
+	const optimalBenchTotal = useMemo(() => {
+		if (!computedMyTeam || !optimalLineup) return 0
+		const sum = computedMyTeam.roster
+			.filter((p) => !p.espn.isIR && !optimalLineup.optimalStarterIds.has(p.espn.espnPlayerId))
+			.reduce((acc, p) => acc + p.expectedWeeklyPointTotal, 0)
+		return RoundingService.roundToDecimal(sum, 2)
+	}, [computedMyTeam, optimalLineup])
 
 	const activeTeam = activeTab === 'opponent' && computedOpponent ? computedOpponent : computedMyTeam
 
-	const starters = activeTeam?.roster.filter((p) => p.espn.isStarter) ?? []
-	const bench = activeTeam?.roster.filter((p) => p.espn.isBench) ?? []
+	const starters = useMemo(() => {
+		if (!activeTeam) return []
+		if (isPreviewingOptimal && optimalLineup) {
+			return activeTeam.roster
+				.filter((p) => optimalLineup.optimalStarterIds.has(p.espn.espnPlayerId))
+				.sort((a, b) => {
+					const slotA = optimalLineup.assignedSlotByPlayerId.get(a.espn.espnPlayerId) ?? 'Z'
+					const slotB = optimalLineup.assignedSlotByPlayerId.get(b.espn.espnPlayerId) ?? 'Z'
+					const orderDiff = (SLOT_SORT_ORDER[slotA] ?? 99) - (SLOT_SORT_ORDER[slotB] ?? 99)
+					if (orderDiff !== 0) return orderDiff
+					return b.expectedWeeklyPointTotal - a.expectedWeeklyPointTotal
+				})
+		}
+		return activeTeam.roster.filter((p) => p.espn.isStarter)
+	}, [activeTeam, isPreviewingOptimal, optimalLineup])
+
+	const bench = useMemo(() => {
+		if (!activeTeam) return []
+		if (isPreviewingOptimal && optimalLineup) {
+			return activeTeam.roster
+				.filter((p) => !p.espn.isIR && !optimalLineup.optimalStarterIds.has(p.espn.espnPlayerId))
+				.sort((a, b) => b.expectedWeeklyPointTotal - a.expectedWeeklyPointTotal)
+		}
+		return activeTeam.roster.filter((p) => p.espn.isBench)
+	}, [activeTeam, isPreviewingOptimal, optimalLineup])
+
 	const ir = activeTeam?.roster.filter((p) => p.espn.isIR) ?? []
 
-	const myFinal = computedMyTeam?.projectedFinalScore ?? 0
-	const oppFinal = computedOpponent?.projectedFinalScore ?? 0
-	const totalCombined = myFinal + oppFinal
-	const myWinSharePct = totalCombined > 0 ? Math.round((myFinal / totalCombined) * 100) : 50
-	const projectedEdge = myFinal - oppFinal
+	const isFutureWeek = (data?.weekOffset ?? weekOffset) > 0
 	const hasMatchupStarted = Boolean(
-		computedMyTeam &&
+		!isFutureWeek &&
+			computedMyTeam &&
 			(computedMyTeam.liveScore !== 0 ||
 				(computedOpponent?.liveScore ?? 0) !== 0 ||
 				computedMyTeam.roster.some((p) => p.completedGamesCount > 0) ||
 				computedOpponent?.roster.some((p) => p.completedGamesCount > 0)),
 	)
+
+	const displayedMyProjectedFinal =
+		isPreviewingOptimal && optimalLineup && !hasMatchupStarted
+			? optimalLineup.optimalTotal
+			: (computedMyTeam?.projectedFinalScore ?? 0)
+	const displayedMyBenchTotal =
+		isPreviewingOptimal && optimalLineup ? optimalBenchTotal : (computedMyTeam?.benchProjectedTotal ?? 0)
+	const displayedMyExpGP =
+		isPreviewingOptimal && optimalLineup
+			? optimalLineup.optimalExpectedGames
+			: (computedMyTeam?.starterExpectedGames ?? 0)
+	const displayedMySkaterGP =
+		isPreviewingOptimal && optimalLineup
+			? optimalLineup.optimalSkaterGames
+			: (computedMyTeam?.starterSkaterGames ?? 0)
+	const displayedMyGoalieStarts =
+		isPreviewingOptimal && optimalLineup
+			? optimalLineup.optimalGoalieStarts
+			: (computedMyTeam?.starterGoalieStarts ?? 0)
+
+	const myFinal = displayedMyProjectedFinal
+	const oppFinal = computedOpponent?.projectedFinalScore ?? 0
+	const totalCombined = myFinal + oppFinal
+	const myWinSharePct = totalCombined > 0 ? Math.round((myFinal / totalCombined) * 100) : 50
+	const projectedEdge = myFinal - oppFinal
 	const expectedGamesDiff =
 		computedMyTeam && computedOpponent
 			? RoundingService.roundToDecimal(
-					(hasMatchupStarted
+					hasMatchupStarted
 						? computedMyTeam.starterRemainingExpectedGames - computedOpponent.starterRemainingExpectedGames
-						: computedMyTeam.starterExpectedGames - computedOpponent.starterExpectedGames),
+						: displayedMyExpGP - computedOpponent.starterExpectedGames,
 					1,
 				)
 			: 0
+
+	const weekRangeLabel = data?.weekRange
+		? `${formatShortDate(data.weekRange.startDateStr)} – ${formatShortDate(data.weekRange.endDateStr)}`
+		: null
 
 	return (
 		<div className="w-full">
 			{/* Top Controls Bar */}
 			<div className="flex flex-wrap items-center justify-between gap-4 mb-6">
 				<div>
-					<h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-						{data ? `${data.leagueName} — Week ${data.matchupPeriodId}` : 'My ESPN Team'}
-					</h1>
+					<div className="flex flex-wrap items-center gap-2.5">
+						<h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+							{data ? `${data.leagueName} — Week ${data.matchupPeriodId}` : 'My ESPN Team'}
+						</h1>
+						{isFutureWeek && (
+							<span className="text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-200 border border-sky-400/35">
+								Next Week Lock Prep
+							</span>
+						)}
+					</div>
 					{computedMyTeam && (
 						<p className="text-sm text-slate-400 mt-1">
 							<span className="text-slate-200 font-medium">{computedMyTeam.team.name}</span>
 							{computedMyTeam.team.record
 								? ` (${computedMyTeam.team.record.wins}-${computedMyTeam.team.record.losses}-${computedMyTeam.team.record.ties})`
 								: ''}
+							{weekRangeLabel ? ` • ${weekRangeLabel}` : ''}
 							{' • '}Synced live from ESPN League #{data?.leagueId}
 						</p>
 					)}
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2">
+					{data && (
+						<div className="glass-pill rounded-full p-1 inline-flex items-center gap-1">
+							<button
+								type="button"
+								onClick={() => handleSwitchWeek(0)}
+								disabled={loading}
+								className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5 ${
+									weekOffset === 0
+										? 'glass-button-primary text-white'
+										: 'text-slate-300 hover:text-white hover:bg-white/10'
+								}`}
+							>
+								<span>This Week (Wk {data.currentMatchupPeriodId})</span>
+							</button>
+							<button
+								type="button"
+								onClick={() => handleSwitchWeek(1)}
+								disabled={loading}
+								className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5 ${
+									weekOffset === 1
+										? 'glass-button-primary text-white'
+										: 'text-slate-300 hover:text-white hover:bg-white/10'
+								}`}
+							>
+								<FontAwesomeIcon icon={faCalendarDays} className="h-3 w-3 text-sky-300" />
+								<span>Next Week (Wk {data.currentMatchupPeriodId + 1})</span>
+							</button>
+						</div>
+					)}
+
 					{data && data.teams.length > 1 && (
 						<select
 							value={selectedTeamId ?? data.myTeam.team.id}
 							onChange={(e) => {
 								const nextId = Number(e.target.value)
 								setSelectedTeamId(nextId)
+								setPreviewOptimalLineup(false)
 								setActiveTab('my-team')
-								loadTeamData(undefined, nextId)
+								loadTeamData(undefined, nextId, false, weekOffset)
 							}}
 							className="glass-input h-10 rounded-full px-4 text-sm text-white"
 							aria-label="Select ESPN Team"
@@ -1054,7 +1396,7 @@ export default function MyTeamDashboard() {
 
 					<button
 						type="button"
-						onClick={() => loadTeamData(undefined, selectedTeamId)}
+						onClick={() => loadTeamData(undefined, selectedTeamId, false, weekOffset)}
 						disabled={loading}
 						className="glass-button-primary flex h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold text-white disabled:opacity-50"
 					>
@@ -1144,9 +1486,20 @@ export default function MyTeamDashboard() {
 
 						<div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
 							{/* My Team */}
-							<div className="glass-card rounded-2xl p-4 sm:p-5 text-center md:text-left">
-								<div className="text-[11px] uppercase tracking-wider text-sky-300 font-semibold">
-									Your Team
+							<div
+								className={`glass-card rounded-2xl p-4 sm:p-5 text-center md:text-left ${
+									isPreviewingOptimal ? 'border-emerald-400/40' : ''
+								}`}
+							>
+								<div className="flex flex-wrap items-center justify-center md:justify-start gap-2">
+									<div className="text-[11px] uppercase tracking-wider text-sky-300 font-semibold">
+										Your Team
+									</div>
+									{isPreviewingOptimal && optimalLineup && (
+										<span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
+											Optimal Preview (+{optimalLineup.potentialGain.toFixed(1)})
+										</span>
+									)}
 								</div>
 								<div className="text-xl font-bold text-white truncate mt-0.5">
 									{computedMyTeam.team.name}
@@ -1170,19 +1523,25 @@ export default function MyTeamDashboard() {
 										</div>
 										<div className="text-xs text-slate-400 mt-1.5">
 											Rem: +{computedMyTeam.starterRemainingProjected.toFixed(1)} FP • Bench:{' '}
-											{computedMyTeam.benchProjectedTotal.toFixed(1)}
+											{displayedMyBenchTotal.toFixed(1)}
 										</div>
 									</>
 								) : (
 									<>
 										<div className="mt-2 flex items-baseline justify-center md:justify-start gap-2">
-											<span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
-												{computedMyTeam.projectedFinalScore.toFixed(1)}
+											<span
+												className={`text-4xl sm:text-5xl font-extrabold tracking-tight ${
+													isPreviewingOptimal ? 'text-emerald-300' : 'text-white'
+												}`}
+											>
+												{displayedMyProjectedFinal.toFixed(1)}
 											</span>
-											<span className="text-xs text-slate-400">proj final</span>
+											<span className="text-xs text-slate-400">
+												{isPreviewingOptimal ? 'optimal proj' : 'proj final'}
+											</span>
 										</div>
 										<div className="text-xs text-slate-300 mt-1.5">
-											Bench: {computedMyTeam.benchProjectedTotal.toFixed(1)} FP
+											Bench: {displayedMyBenchTotal.toFixed(1)} FP
 										</div>
 									</>
 								)}
@@ -1191,12 +1550,12 @@ export default function MyTeamDashboard() {
 									<span className="font-semibold text-sky-300">
 										{hasMatchupStarted
 											? `${computedMyTeam.starterRemainingExpectedGames.toFixed(1)} GP left`
-											: `${computedMyTeam.starterExpectedGames.toFixed(1)} Exp GP`}
+											: `${displayedMyExpGP.toFixed(1)} Exp GP`}
 									</span>
 									<span className="text-slate-400">
 										{hasMatchupStarted
 											? `of ${computedMyTeam.starterExpectedGames.toFixed(1)} (${computedMyTeam.starterSkaterGames} Skater + ${computedMyTeam.starterGoalieStarts.toFixed(1)} G)`
-											: `(${computedMyTeam.starterSkaterGames} Skater + ${computedMyTeam.starterGoalieStarts.toFixed(1)} G)`}
+											: `(${displayedMySkaterGP} Skater + ${displayedMyGoalieStarts.toFixed(1)} G)`}
 									</span>
 								</div>
 							</div>
@@ -1239,7 +1598,7 @@ export default function MyTeamDashboard() {
 											<span className="font-semibold text-white">
 												{(hasMatchupStarted
 													? computedMyTeam.starterRemainingExpectedGames
-													: computedMyTeam.starterExpectedGames
+													: displayedMyExpGP
 												).toFixed(1)}
 											</span>{' '}
 											vs{' '}
@@ -1334,26 +1693,16 @@ export default function MyTeamDashboard() {
 				</div>
 			)}
 
-			{/* Start/Sit Insights */}
-			{suggestions.length > 0 && activeTab === 'my-team' && (
-				<div className="glass-panel rounded-2xl p-4 sm:p-5 mb-6">
-					<h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-sky-300 mb-3">
-						Start / Sit Insights
-					</h2>
-					<ul className="space-y-2.5 text-sm">
-						{suggestions.map((item, idx) => (
-							<li key={idx} className="flex items-start gap-2.5 text-slate-100">
-								<FontAwesomeIcon
-									icon={item.type === 'injury' ? faExclamationTriangle : faLightbulb}
-									className={`h-4 w-4 mt-0.5 shrink-0 ${
-										item.type === 'injury' ? 'text-amber-400' : 'text-emerald-400'
-									}`}
-								/>
-								<span>{item.message}</span>
-							</li>
-						))}
-					</ul>
-				</div>
+			{/* Optimal Lineup Builder & Injury Warnings */}
+			{data && optimalLineup && activeTab === 'my-team' && (
+				<OptimalLineupCard
+					matchupPeriodId={data.matchupPeriodId}
+					weekOffset={data.weekOffset ?? weekOffset}
+					optimalLineup={optimalLineup}
+					injuryWarnings={starterInjuryWarnings}
+					isPreviewActive={previewOptimalLineup}
+					onTogglePreview={() => setPreviewOptimalLineup((prev) => !prev)}
+				/>
 			)}
 
 			{/* Roster / Standings Tabs */}
@@ -1429,8 +1778,9 @@ export default function MyTeamDashboard() {
 							opponentTeamId={computedOpponent?.team.id}
 							onSelectTeam={(teamId) => {
 								setSelectedTeamId(teamId)
+								setPreviewOptimalLineup(false)
 								setActiveTab('my-team')
-								loadTeamData(undefined, teamId)
+								loadTeamData(undefined, teamId, false, weekOffset)
 							}}
 						/>
 					) : activeTab === 'free-agents' ? (
@@ -1438,21 +1788,43 @@ export default function MyTeamDashboard() {
 					) : (
 						<>
 							<RosterTableSection
-								title="Active Starters"
+								title={isPreviewingOptimal ? 'Optimal Starters (Preview)' : 'Active Starters'}
 								players={starters}
-								subtotal={hasMatchupStarted ? activeTeam?.projectedFinalScore : activeTeam?.starterProjectedTotal}
-								scoredSubtotal={activeTeam?.liveScore}
-								hasMatchupStarted={hasMatchupStarted}
+								subtotal={
+									isPreviewingOptimal && optimalLineup
+										? optimalLineup.optimalTotal
+										: hasMatchupStarted
+											? activeTeam?.projectedFinalScore
+											: activeTeam?.starterProjectedTotal
+								}
+								scoredSubtotal={isPreviewingOptimal ? undefined : activeTeam?.liveScore}
+								hasMatchupStarted={hasMatchupStarted && !isPreviewingOptimal}
 								goalieStartsOverrides={goalieStartsOverrides}
 								onGoalieStartsChange={handleGoalieStartsChange}
+								optimalPreviewMeta={
+									isPreviewingOptimal && optimalLineup
+										? {
+												assignedSlotByPlayerId: optimalLineup.assignedSlotByPlayerId,
+												mode: 'starters',
+											}
+										: undefined
+								}
 							/>
 							<RosterTableSection
-								title="Bench"
+								title={isPreviewingOptimal ? 'Optimal Bench (Preview)' : 'Bench'}
 								players={bench}
-								subtotal={activeTeam?.benchProjectedTotal}
-								hasMatchupStarted={hasMatchupStarted}
+								subtotal={isPreviewingOptimal ? optimalBenchTotal : activeTeam?.benchProjectedTotal}
+								hasMatchupStarted={hasMatchupStarted && !isPreviewingOptimal}
 								goalieStartsOverrides={goalieStartsOverrides}
 								onGoalieStartsChange={handleGoalieStartsChange}
+								optimalPreviewMeta={
+									isPreviewingOptimal && optimalLineup
+										? {
+												assignedSlotByPlayerId: optimalLineup.assignedSlotByPlayerId,
+												mode: 'bench',
+											}
+										: undefined
+								}
 							/>
 							<RosterTableSection
 								title="Injured Reserve"

@@ -25,7 +25,12 @@ import { RoundingService } from '@/app/utils/rounding-util'
 
 const COMPLETED_GAME_STATES = new Set(['FINAL', 'OFF', 'OVER'])
 
-function isGameRemaining(game: { gameState?: string; gameDate?: string }, todayEasternKey: string): boolean {
+function isGameRemaining(
+	game: { gameState?: string; gameDate?: string },
+	todayEasternKey: string,
+	weekOffset: number,
+): boolean {
+	if (weekOffset > 0) return true
 	if (game.gameState && COMPLETED_GAME_STATES.has(game.gameState)) {
 		return false
 	}
@@ -33,6 +38,21 @@ function isGameRemaining(game: { gameState?: string; gameDate?: string }, todayE
 		return false
 	}
 	return true
+}
+
+function detectBackToBackDates(games: Games): string[] {
+	if (games.length < 2) return []
+	const sortedDates = [...new Set(games.map((g) => g.gameDate))].sort()
+	const b2bSet = new Set<string>()
+	for (let i = 1; i < sortedDates.length; i++) {
+		const prev = new Date(`${sortedDates[i - 1]}T12:00:00Z`).getTime()
+		const curr = new Date(`${sortedDates[i]}T12:00:00Z`).getTime()
+		if (Math.round((curr - prev) / (24 * 60 * 60 * 1000)) === 1) {
+			b2bSet.add(sortedDates[i - 1])
+			b2bSet.add(sortedDates[i])
+		}
+	}
+	return Array.from(b2bSet).sort()
 }
 
 function projectRosterFromBulk(
@@ -44,12 +64,16 @@ function projectRosterFromBulk(
 	teamScheduleMap: Map<string, Games>,
 	leagueTeamMetrics: LeagueTeamMetrics,
 	scoring: ScoringSettings,
+	weekOffset: number,
 ): ProjectedTeamData {
 	const todayEasternKey = DateService.getEasternDateKey()
 	const projectedPlayers: ProjectedRosterPlayer[] = rawRoster.map((entry) => {
 		const isGoalie = entry.defaultPosition === 'G'
 		const isDefense = entry.defaultPosition === 'D'
-		const actualWeekPoints = RoundingService.roundToDecimal(playerPointsMap.get(entry.espnPlayerId) ?? 0, 2)
+		const actualWeekPoints =
+			weekOffset === 0
+				? RoundingService.roundToDecimal(playerPointsMap.get(entry.espnPlayerId) ?? 0, 2)
+				: 0
 		const matchedPlayer =
 			entry.proTeamAbbrev !== 'FA'
 				? matchAndBuildBulkPlayer(bulkSnapshot, entry.fullName, entry.proTeamAbbrev, isGoalie, isDefense)
@@ -57,7 +81,8 @@ function projectRosterFromBulk(
 
 		if (!matchedPlayer) {
 			const fallbackGames = teamScheduleMap.get(entry.proTeamAbbrev) ?? []
-			const fallbackRemaining = fallbackGames.filter((g) => isGameRemaining(g, todayEasternKey))
+			const fallbackRemaining = fallbackGames.filter((g) => isGameRemaining(g, todayEasternKey, weekOffset))
+			const b2bDates = detectBackToBackDates(fallbackGames)
 			return {
 				espn: entry,
 				matched: false,
@@ -74,6 +99,8 @@ function projectRosterFromBulk(
 				remainingWeeklyPointTotal: 0,
 				liveUpdatedProjection: actualWeekPoints,
 				paceDelta: null,
+				hasBackToBack: b2bDates.length > 0,
+				backToBackDates: b2bDates,
 				gameProjections: [],
 				remainingGameProjections: [],
 				projectionBreakdown: null,
@@ -82,12 +109,13 @@ function projectRosterFromBulk(
 
 		const { nhlPlayerId, teamAbbrev, playerProfile, recentPerformance, realtimeStats } = matchedPlayer
 		const games = teamScheduleMap.get(teamAbbrev) ?? teamScheduleMap.get(entry.proTeamAbbrev) ?? []
-		const remainingGames = games.filter((g) => isGameRemaining(g, todayEasternKey))
+		const remainingGames = games.filter((g) => isGameRemaining(g, todayEasternKey, weekOffset))
 		const completedGameIds = new Set(
-			games.filter((g) => !isGameRemaining(g, todayEasternKey)).map((g) => String(g.id)),
+			games.filter((g) => !isGameRemaining(g, todayEasternKey, weekOffset)).map((g) => String(g.id)),
 		)
 		const completedGamesCount = completedGameIds.size
 		const ruledOut = isESPNPlayerRuledOut(entry)
+		const b2bDates = detectBackToBackDates(games)
 
 		const fullCalc =
 			playerProfile.position === 'G'
@@ -162,6 +190,8 @@ function projectRosterFromBulk(
 			remainingWeeklyPointTotal: remainingWeekly,
 			liveUpdatedProjection,
 			paceDelta,
+			hasBackToBack: b2bDates.length > 0,
+			backToBackDates: b2bDates,
 			gameProjections: taggedGameProjections,
 			remainingGameProjections: taggedRemProjections,
 			projectionBreakdown:
@@ -225,11 +255,14 @@ function projectRosterFromBulk(
 }
 
 async function handleRequest(credentials: ESPNCredentialsInput) {
+	const weekOffset = credentials.weekOffset && credentials.weekOffset > 0 ? Math.min(credentials.weekOffset, 4) : 0
+	const weekRange = DateService.getWeekRange(weekOffset)
+
 	// Fetch ESPN league, live team metrics, full weekly NHL schedule (1 call!), and bulk league player stats in parallel
 	const [leagueData, leagueTeamMetrics, teamScheduleMap, bulkSnapshot] = await Promise.all([
-		fetchESPNLeagueData(credentials),
+		fetchESPNLeagueData({ ...credentials, weekOffset }),
 		NHLTeamAPI.fetchLeagueTeamMetrics(),
-		fetchWeeklyScheduleByTeam(),
+		fetchWeeklyScheduleByTeam(weekOffset),
 		fetchLeagueBulkSnapshot(),
 	])
 
@@ -245,6 +278,7 @@ async function handleRequest(credentials: ESPNCredentialsInput) {
 		teamScheduleMap,
 		leagueTeamMetrics,
 		scoring,
+		weekOffset,
 	)
 
 	const opponentTeam = leagueData.opponentTeamSummary
@@ -257,6 +291,7 @@ async function handleRequest(credentials: ESPNCredentialsInput) {
 				teamScheduleMap,
 				leagueTeamMetrics,
 				scoring,
+				weekOffset,
 			)
 		: null
 
@@ -265,8 +300,15 @@ async function handleRequest(credentials: ESPNCredentialsInput) {
 		leagueId: leagueData.leagueId,
 		season: leagueData.season,
 		matchupPeriodId: leagueData.matchupPeriodId,
+		currentMatchupPeriodId: leagueData.currentMatchupPeriodId,
+		weekOffset,
+		weekRange: {
+			startDateStr: weekRange.startDateStr,
+			endDateStr: weekRange.endDateStr,
+		},
 		scoringPeriodId: leagueData.scoringPeriodId,
 		playoffTeamCount: leagueData.playoffTeamCount,
+		lineupSlotCounts: leagueData.lineupSlotCounts,
 		teams: leagueData.teams,
 		myTeam,
 		opponentTeam,
@@ -285,8 +327,13 @@ export async function GET(request: Request) {
 		}
 		const { searchParams } = new URL(request.url)
 		const teamIdParam = searchParams.get('teamId')
+		const weekOffsetParam = searchParams.get('weekOffset')
 		const teamId = teamIdParam ? Number(teamIdParam) : undefined
-		return await handleRequest({ teamId: teamId && !Number.isNaN(teamId) ? teamId : undefined })
+		const weekOffset = weekOffsetParam ? Number(weekOffsetParam) : 0
+		return await handleRequest({
+			teamId: teamId && !Number.isNaN(teamId) ? teamId : undefined,
+			weekOffset: !Number.isNaN(weekOffset) && weekOffset > 0 ? weekOffset : 0,
+		})
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Failed to load ESPN team'
 		const status = message.includes('required') ? 400 : message.includes('Unauthorized') ? 401 : 500

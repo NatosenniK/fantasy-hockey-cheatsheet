@@ -380,6 +380,9 @@ interface ESPNRawLeagueResponse {
 		scheduleSettings?: {
 			playoffTeamCount?: number
 		}
+		rosterSettings?: {
+			lineupSlotCounts?: Record<string, number>
+		}
 		scoringSettings?: {
 			scoringItems?: Array<{ statId: number; points: number }>
 		}
@@ -468,9 +471,12 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 	}
 
 	const currentMatchupPeriod = data.status?.currentMatchupPeriod || 1
-	const currentMatchup = (data.schedule ?? []).find(
+	const weekOffset = input.weekOffset && input.weekOffset > 0 ? Math.min(input.weekOffset, 4) : 0
+	const targetMatchupPeriod = currentMatchupPeriod + weekOffset
+
+	const targetMatchup = (data.schedule ?? []).find(
 		(s) =>
-			s.matchupPeriodId === currentMatchupPeriod &&
+			s.matchupPeriodId === targetMatchupPeriod &&
 			(s.home?.teamId === myRawTeam.id || s.away?.teamId === myRawTeam.id),
 	)
 
@@ -489,19 +495,29 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 		}
 	}
 
-	if (currentMatchup) {
-		const isHome = currentMatchup.home?.teamId === myRawTeam.id
-		const mySide = isHome ? currentMatchup.home : currentMatchup.away
-		const oppSide = isHome ? currentMatchup.away : currentMatchup.home
+	if (targetMatchup) {
+		const isHome = targetMatchup.home?.teamId === myRawTeam.id
+		const mySide = isHome ? targetMatchup.home : targetMatchup.away
+		const oppSide = isHome ? targetMatchup.away : targetMatchup.home
 
-		myLiveScore = mySide?.totalPointsLive ?? mySide?.totalPoints ?? 0
-		oppLiveScore = oppSide?.totalPointsLive ?? oppSide?.totalPoints ?? 0
-
-		extractPlayerPoints(mySide, myPlayerPointsMap)
-		extractPlayerPoints(oppSide, oppPlayerPointsMap)
+		if (weekOffset === 0) {
+			myLiveScore = mySide?.totalPointsLive ?? mySide?.totalPoints ?? 0
+			oppLiveScore = oppSide?.totalPointsLive ?? oppSide?.totalPoints ?? 0
+			extractPlayerPoints(mySide, myPlayerPointsMap)
+			extractPlayerPoints(oppSide, oppPlayerPointsMap)
+		}
 
 		const oppId = oppSide?.teamId
 		opponentRawTeam = rawTeams.find((t) => t.id === oppId) ?? null
+	}
+
+	const rawSlotCounts = data.settings?.rosterSettings?.lineupSlotCounts ?? {}
+	const lineupSlotCounts: Record<number, number> = {}
+	for (const [k, v] of Object.entries(rawSlotCounts)) {
+		const slotNum = Number(k)
+		if (!Number.isNaN(slotNum) && typeof v === 'number') {
+			lineupSlotCounts[slotNum] = v
+		}
 	}
 
 	const mapRoster = (rawTeam: ESPNRawTeam): ESPNRosterPlayerRaw[] => {
@@ -539,9 +555,12 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 		leagueName: data.settings?.name || `League ${leagueId}`,
 		leagueId,
 		season: data.seasonId || season,
-		matchupPeriodId: currentMatchupPeriod,
+		matchupPeriodId: targetMatchupPeriod,
+		currentMatchupPeriodId: currentMatchupPeriod,
+		weekOffset,
 		scoringPeriodId: data.scoringPeriodId || 1,
 		playoffTeamCount: data.settings?.scheduleSettings?.playoffTeamCount ?? 4,
+		lineupSlotCounts,
 		teams,
 		myTeamSummary: teams.find((t) => t.id === myRawTeam.id)!,
 		myRosterRaw: mapRoster(myRawTeam),
