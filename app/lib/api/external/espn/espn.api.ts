@@ -374,11 +374,15 @@ interface ESPNRawLeagueResponse {
 	scoringPeriodId: number
 	status?: {
 		currentMatchupPeriod?: number
+		finalScoringPeriod?: number
 	}
 	settings?: {
 		name?: string
 		scheduleSettings?: {
 			playoffTeamCount?: number
+			matchupPeriodCount?: number
+			playoffMatchupPeriodLength?: number
+			matchupPeriods?: Record<string, number[]>
 		}
 		rosterSettings?: {
 			lineupSlotCounts?: Record<string, number>
@@ -667,6 +671,125 @@ export async function fetchESPNFreeAgents(input: ESPNCredentialsInput = {}, limi
 	return {
 		leagueId,
 		freeAgents,
+		leagueScoringFromESPN: parseESPNScoringItems(data.settings?.scoringSettings?.scoringItems),
+	}
+}
+
+export async function fetchESPNLeagueAllRosters(input: ESPNCredentialsInput = {}) {
+	const leagueId = (input.leagueId || process.env.ESPN_LEAGUE_ID || '').trim()
+	const swid = (input.swid || process.env.ESPN_SWID || '').trim()
+	const espnS2 = (input.espnS2 || process.env.ESPN_S2 || '').trim()
+	const season = input.season || getESPNSeasonYear()
+
+	if (!leagueId) {
+		throw new Error('ESPN League ID is required.')
+	}
+
+	const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/${season}/segments/0/leagues/${encodeURIComponent(leagueId)}?view=mTeam&view=mRoster&view=mSettings&view=mStatus`
+
+	const headers: Record<string, string> = {
+		Accept: 'application/json',
+	}
+	if (swid && espnS2) {
+		const formattedSwid = swid.startsWith('{') ? swid : `{${swid}}`
+		headers.Cookie = `SWID=${formattedSwid}; espn_s2=${espnS2}`
+	}
+
+	const response = await fetch(url, {
+		headers,
+		cache: 'no-store',
+	})
+
+	if (response.status === 401 || response.status === 403) {
+		throw new Error('ESPN returned Unauthorized. Check your SWID and espn_s2 cookies.')
+	}
+	if (!response.ok) {
+		throw new Error(`ESPN API returned status ${response.status}`)
+	}
+
+	const data = (await response.json()) as ESPNRawLeagueResponse
+	const rawTeams = data.teams ?? []
+	const formattedSwid = swid ? (swid.startsWith('{') ? swid : `{${swid}}`).toUpperCase() : ''
+
+	let selectedTeamId = input.teamId
+	if (!selectedTeamId && formattedSwid) {
+		const ownedTeam = rawTeams.find((t) =>
+			(t.owners ?? []).some((o) => o.toUpperCase() === formattedSwid),
+		)
+		if (ownedTeam) selectedTeamId = ownedTeam.id
+	}
+	if (!selectedTeamId && rawTeams.length > 0) {
+		selectedTeamId = rawTeams[0].id
+	}
+
+	const teamsWithRosters = rawTeams
+		.map((t, idx) => {
+			const summary: ESPNTeamSummary = {
+				id: t.id,
+				name: t.name || `${t.location || ''} ${t.nickname || ''}`.trim() || `Team ${t.id}`,
+				abbrev: t.abbrev || `T${t.id}`,
+				isMyTeam: t.id === selectedTeamId,
+				playoffSeed: t.playoffSeed || idx + 1,
+				record: t.record?.overall
+					? {
+							wins: t.record.overall.wins,
+							losses: t.record.overall.losses,
+							ties: t.record.overall.ties,
+							winPct: t.record.overall.percentage ?? 0,
+							gamesBack: t.record.overall.gamesBack ?? 0,
+							pointsFor: t.record.overall.pointsFor ?? 0,
+							pointsAgainst: t.record.overall.pointsAgainst ?? 0,
+							streakType: t.record.overall.streakType ?? '',
+							streakLength: t.record.overall.streakLength ?? 0,
+						}
+					: undefined,
+			}
+
+			const roster: ESPNRosterPlayerRaw[] = (t.roster?.entries ?? [])
+				.map((entry) => {
+					const p = entry.playerPoolEntry?.player
+					const slotId = entry.lineupSlotId
+					const isBench = slotId === 7
+					const isIR = slotId === 8 || slotId === 9
+					return {
+						espnPlayerId: entry.playerId,
+						fullName: p?.fullName || `Player ${entry.playerId}`,
+						firstName: p?.firstName || '',
+						lastName: p?.lastName || '',
+						proTeamAbbrev: ESPN_PRO_TEAM_TO_NHL_ABBREV[p?.proTeamId ?? 0] || 'FA',
+						lineupSlotId: slotId,
+						slotLabel: ESPN_LINEUP_SLOT_LABELS[slotId] || 'BN',
+						isStarter: !isBench && !isIR,
+						isBench,
+						isIR,
+						defaultPosition: ESPN_POSITION_LABELS[p?.defaultPositionId ?? 1] || 'F',
+						eligibleSlotIds: p?.eligibleSlots ?? [],
+						injuryStatus: p?.injuryStatus || 'ACTIVE',
+						injured: Boolean(p?.injured) || (p?.injuryStatus !== undefined && p.injuryStatus !== 'ACTIVE'),
+						keeperValue: entry.playerPoolEntry?.keeperValue,
+					}
+				})
+				.sort((a, b) => (SLOT_SORT_ORDER[a.lineupSlotId] ?? 99) - (SLOT_SORT_ORDER[b.lineupSlotId] ?? 99))
+
+			return { summary, roster }
+		})
+		.sort((a, b) => a.summary.playoffSeed - b.summary.playoffSeed)
+
+	const scheduleSettings = data.settings?.scheduleSettings
+
+	return {
+		leagueId,
+		leagueName: data.settings?.name || `League ${leagueId}`,
+		season: data.seasonId || season,
+		scoringPeriodId: data.scoringPeriodId || 1,
+		finalScoringPeriod: data.status?.finalScoringPeriod || 188,
+		currentMatchupPeriod: data.status?.currentMatchupPeriod || 1,
+		playoffTeamCount: scheduleSettings?.playoffTeamCount ?? 4,
+		matchupPeriodCount: scheduleSettings?.matchupPeriodCount ?? 22,
+		playoffMatchupPeriodLength: scheduleSettings?.playoffMatchupPeriodLength ?? 2,
+		matchupPeriods: scheduleSettings?.matchupPeriods ?? {},
+		myTeamId: selectedTeamId ?? teamsWithRosters[0]?.summary.id ?? 1,
+		teamsWithRosters,
 		leagueScoringFromESPN: parseESPNScoringItems(data.settings?.scoringSettings?.scoringItems),
 	}
 }

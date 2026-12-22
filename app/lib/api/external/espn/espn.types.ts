@@ -150,3 +150,90 @@ export interface ESPNFreeAgentsResponse {
 	freeAgents: ProjectedFreeAgent[]
 	leagueTeamMetrics: LeagueTeamMetrics
 }
+
+export interface PlayoffWeekInfo {
+	id: string
+	roundNumber: number
+	roundLabel: string
+	weekInRound: number
+	shortLabel: string
+	startDateStr: string
+	endDateStr: string
+}
+
+export interface PlayoffRoundInfo {
+	roundNumber: number
+	label: string
+	matchupPeriodId: number
+	startDateStr: string
+	endDateStr: string
+	weeks: PlayoffWeekInfo[]
+}
+
+export type PlayoffScheduleGrade = 'A+' | 'A' | 'B' | 'C' | 'D'
+
+export interface NHLTeamPlayoffSchedule {
+	teamAbbrev: string
+	teamLogo: string
+	gamesByWeek: Record<string, number>
+	gamesByRound: Record<number, number>
+	totalPlayoffGames: number
+	lightNightGames: number
+	backToBackCount: number
+	grade: PlayoffScheduleGrade
+}
+
+export type TradeSignalType = 'buy-low' | 'sell-high' | 'playoff-gem' | 'playoff-fade' | 'neutral'
+
+export interface PlayoffRosterPlayerInsight {
+	espnPlayerId: number
+	nhlPlayerId: number | null
+	fullName: string
+	teamAbbrev: string
+	teamLogo: string
+	headshot: string | null
+	defaultPosition: string
+	positionGroup: 'F' | 'D' | 'G'
+	slotLabel: string
+	injuryStatus: string
+	keeperValue?: number
+	ownerTeamId: number
+	ownerTeamName: string
+	ownerTeamAbbrev: string
+	ownerPlayoffSeed: number
+	ownerRecord: string
+	isOnMyTeam: boolean
+	isOwnerOutOfPlayoffs: boolean
+	gamesByWeek: Record<string, number>
+	gamesByRound: Record<number, number>
+	totalPlayoffGames: number
+	playoffExpectedGames: number
+	playoffBackToBacks: number
+	scheduleGrade: PlayoffScheduleGrade
+	seasonAvgPerGame: number
+	recentAvgPerGame: number | null
+	projectedPerGame: number
+	projectedPlayoffPoints: number
+	gamesPlayed: number
+	shotsPerGame: number | null
+	shootingPct: number | null
+	shootingPctDelta: number | null
+	recentFormDelta: number | null
+	signal: TradeSignalType
+	signalReasons: string[]
+	tradeTargetScore: number
+}
+
+export interface ESPNPlayoffOutlookResponse {
+	leagueId: string
+	leagueName: string
+	season: number
+	playoffTeamCount: number
+	myTeamId: number
+	myTeamName: string
+	rounds: PlayoffRoundInfo[]
+	weeks: PlayoffWeekInfo[]
+	teamSchedules: NHLTeamPlayoffSchedule[]
+	myRosterOutlook: PlayoffRosterPlayerInsight[]
+	tradeTargets: PlayoffRosterPlayerInsight[]
+}

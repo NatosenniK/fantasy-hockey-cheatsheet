@@ -6,6 +6,7 @@ import {
 	faArrowRight,
 	faArrowsRotate,
 	faBolt,
+	faCalendarCheck,
 	faCalendarDays,
 	faCheck,
 	faExclamationTriangle,
@@ -36,6 +37,7 @@ import { PlayerHeadshot } from '../visuals/headshot'
 import NHLTeamLogo from '../visuals/team-logo'
 import { ESPNConnectModal, ESPNConnectionForm, ESPN_STORAGE_KEY, StoredESPNConfig } from './espn-connect-modal'
 import FreeAgentsPanel from './free-agents-panel'
+import PlayoffOutlookPanel from './playoff-outlook-panel'
 import { IceEdgeCrest } from '../visuals/site-logo'
 
 function readStoredESPNConfig(): StoredESPNConfig {
@@ -1055,12 +1057,13 @@ export default function MyTeamDashboard() {
 	const [needsSetup, setNeedsSetup] = useState<boolean>(false)
 	const [loading, setLoading] = useState<boolean>(true)
 	const [error, setError] = useState<string | null>(null)
-	const [activeTab, setActiveTab] = useState<'my-team' | 'opponent' | 'standings' | 'free-agents'>(() => {
+	const [activeTab, setActiveTab] = useState<'my-team' | 'opponent' | 'standings' | 'free-agents' | 'playoffs'>(() => {
 		if (typeof window !== 'undefined') {
 			const params = new URLSearchParams(window.location.search)
 			const tab = params.get('tab')
 			if (tab === 'standings') return 'standings'
 			if (tab === 'free-agents') return 'free-agents'
+			if (tab === 'playoffs') return 'playoffs'
 		}
 		return 'my-team'
 	})
@@ -1761,9 +1764,21 @@ export default function MyTeamDashboard() {
 								<FontAwesomeIcon icon={faUserPlus} className="h-3.5 w-3.5 text-emerald-300" />
 								<span>Free Agents</span>
 							</button>
+							<button
+								type="button"
+								onClick={() => setActiveTab('playoffs')}
+								className={`px-4 py-2 rounded-full text-sm font-medium transition-all flex items-center gap-1.5 ${
+									activeTab === 'playoffs'
+										? 'glass-button-primary text-white'
+										: 'text-slate-300 hover:text-white hover:bg-white/10'
+								}`}
+							>
+								<FontAwesomeIcon icon={faCalendarCheck} className="h-3.5 w-3.5 text-sky-300" />
+								<span>Playoffs &amp; Trades</span>
+							</button>
 						</div>
 
-						{activeTab !== 'standings' && activeTab !== 'free-agents' && (
+						{activeTab !== 'standings' && activeTab !== 'free-agents' && activeTab !== 'playoffs' && (
 							<p className="text-xs text-slate-400">
 								Click any player row for per-game matchups or goalie start overrides.
 							</p>
@@ -1785,6 +1800,8 @@ export default function MyTeamDashboard() {
 						/>
 					) : activeTab === 'free-agents' ? (
 						<FreeAgentsPanel credentials={storedCredentials} myRoster={computedMyTeam.roster} />
+					) : activeTab === 'playoffs' ? (
+						<PlayoffOutlookPanel credentials={storedCredentials} teamId={computedMyTeam.team.id} />
 					) : (
 						<>
 							<RosterTableSection

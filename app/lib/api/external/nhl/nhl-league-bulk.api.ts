@@ -236,13 +236,21 @@ export async function fetchLeagueBulkSnapshot(): Promise<LeagueBulkSnapshot> {
 
 export async function fetchWeeklyScheduleByTeam(weekOffset = 0): Promise<Map<string, Games>> {
 	const { startDateStr, endDateStr } = DateService.getWeekRange(weekOffset)
+	return fetchScheduleByDateRange(startDateStr, endDateStr, SCHEDULE_LIVE_CACHE_TTL_MS)
+}
 
-	const cached = weeklyScheduleCacheByWeek.get(startDateStr)
-	if (cached && Date.now() - cached.fetchedAt < SCHEDULE_LIVE_CACHE_TTL_MS) {
+export async function fetchScheduleByDateRange(
+	startDateStr: string,
+	endDateStr: string,
+	cacheTtlMs = 6 * 60 * 60 * 1000,
+): Promise<Map<string, Games>> {
+	const cacheKey = `${startDateStr}_${endDateStr}`
+	const cached = weeklyScheduleCacheByWeek.get(cacheKey)
+	if (cached && Date.now() - cached.fetchedAt < cacheTtlMs) {
 		return cached.map
 	}
 
-	const existing = weeklyScheduleInFlightByWeek.get(startDateStr)
+	const existing = weeklyScheduleInFlightByWeek.get(cacheKey)
 	if (existing) {
 		return existing
 	}
@@ -318,14 +326,14 @@ export async function fetchWeeklyScheduleByTeam(weekOffset = 0): Promise<Map<str
 				}
 			}
 
-			weeklyScheduleCacheByWeek.set(startDateStr, { fetchedAt: Date.now(), map })
+			weeklyScheduleCacheByWeek.set(cacheKey, { fetchedAt: Date.now(), map })
 			return map
 		} finally {
-			weeklyScheduleInFlightByWeek.delete(startDateStr)
+			weeklyScheduleInFlightByWeek.delete(cacheKey)
 		}
 	})()
 
-	weeklyScheduleInFlightByWeek.set(startDateStr, promise)
+	weeklyScheduleInFlightByWeek.set(cacheKey, promise)
 	return promise
 }
 
