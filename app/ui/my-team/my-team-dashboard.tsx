@@ -98,6 +98,22 @@ function recalculateTeam(
 
 		const expectedWeekly = ruledOut ? 0 : fullCalc.expectedWeeklyPointTotal
 		const remainingWeekly = ruledOut ? 0 : remCalc.expectedWeeklyPointTotal
+		const completedGamesProjected = RoundingService.roundToDecimal(
+			Math.max(0, expectedWeekly - remainingWeekly),
+			2,
+		)
+		const liveUpdatedProjection = RoundingService.roundToDecimal(p.actualWeekPoints + remainingWeekly, 2)
+		const shouldShowPace =
+			!ruledOut &&
+			(p.espn.isStarter || p.actualWeekPoints !== 0) &&
+			(isGoalie
+				? p.actualWeekPoints !== 0 || p.completedGamesCount >= 2
+				: p.completedGamesCount > 0 || p.actualWeekPoints !== 0)
+		const paceDelta = shouldShowPace
+			? RoundingService.roundToDecimal(p.actualWeekPoints - completedGamesProjected, 2)
+			: null
+
+		const completedIds = new Set(p.gameProjections.filter((gp) => gp.isCompleted).map((gp) => gp.gameId))
 
 		if (p.espn.isStarter) {
 			starterProjectedTotal += expectedWeekly
@@ -123,25 +139,39 @@ function recalculateTeam(
 
 		return {
 			...p,
+			completedGamesProjected,
 			expectedWeeklyPointTotal: expectedWeekly,
 			remainingWeeklyPointTotal: remainingWeekly,
-			gameProjections: ruledOut
-				? fullCalc.gameProjections.map((gp) => ({ ...gp, projectedPoints: 0 }))
-				: fullCalc.gameProjections,
-			remainingGameProjections: ruledOut
-				? remCalc.gameProjections.map((gp) => ({ ...gp, projectedPoints: 0 }))
-				: remCalc.gameProjections,
-			projectionBreakdown: ruledOut && isGoalie
-				? { ...fullCalc.projectionBreakdown, projectedStarts: 0 }
-				: fullCalc.projectionBreakdown,
+			liveUpdatedProjection,
+			paceDelta,
+			gameProjections: fullCalc.gameProjections.map((gp) => ({
+				...gp,
+				projectedPoints: ruledOut ? 0 : gp.projectedPoints,
+				isCompleted: completedIds.has(gp.gameId),
+			})),
+			remainingGameProjections: remCalc.gameProjections.map((gp) => ({
+				...gp,
+				projectedPoints: ruledOut ? 0 : gp.projectedPoints,
+				isCompleted: false,
+			})),
+			projectionBreakdown:
+				ruledOut && isGoalie
+					? { ...fullCalc.projectionBreakdown, projectedStarts: 0 }
+					: fullCalc.projectionBreakdown,
 		}
 	})
 
+	const roundedStarterProj = RoundingService.roundToDecimal(starterProjectedTotal, 2)
+	const roundedStarterRem = RoundingService.roundToDecimal(starterRemainingProjected, 2)
+	const projectedFinalScore = RoundingService.roundToDecimal(teamData.liveScore + roundedStarterRem, 2)
+	const teamPaceDelta = RoundingService.roundToDecimal(projectedFinalScore - roundedStarterProj, 2)
+
 	return {
 		...teamData,
-		starterProjectedTotal: RoundingService.roundToDecimal(starterProjectedTotal, 2),
-		starterRemainingProjected: RoundingService.roundToDecimal(starterRemainingProjected, 2),
-		projectedFinalScore: RoundingService.roundToDecimal(teamData.liveScore + starterRemainingProjected, 2),
+		starterProjectedTotal: roundedStarterProj,
+		starterRemainingProjected: roundedStarterRem,
+		projectedFinalScore,
+		teamPaceDelta,
 		benchProjectedTotal: RoundingService.roundToDecimal(benchProjectedTotal, 2),
 		starterExpectedGames: RoundingService.roundToDecimal(starterExpectedGames, 1),
 		starterRemainingExpectedGames: RoundingService.roundToDecimal(starterRemainingExpectedGames, 1),
@@ -226,16 +256,55 @@ function InjuryBadge({ status }: { status: string }) {
 	)
 }
 
+function PaceBadge({ delta }: { delta: number | null }) {
+	if (delta === null) return null
+
+	if (delta >= 0.75) {
+		return (
+			<span
+				className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
+				title={`Exceeding projected pace by +${delta.toFixed(1)} FP`}
+			>
+				+{delta.toFixed(1)} ▲
+			</span>
+		)
+	}
+
+	if (delta <= -0.75) {
+		return (
+			<span
+				className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-400/30"
+				title={`Behind projected pace by ${delta.toFixed(1)} FP`}
+			>
+				{delta.toFixed(1)} ▼
+			</span>
+		)
+	}
+
+	return (
+		<span
+			className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-white/[0.06] text-slate-300 border border-white/10"
+			title={`On pace (${delta >= 0 ? '+' : ''}${delta.toFixed(1)} FP vs expected)`}
+		>
+			On Pace
+		</span>
+	)
+}
+
 function RosterTableSection({
 	title,
 	players,
 	subtotal,
+	scoredSubtotal,
+	hasMatchupStarted,
 	goalieStartsOverrides,
 	onGoalieStartsChange,
 }: {
 	title: string
 	players: ProjectedRosterPlayer[]
 	subtotal?: number
+	scoredSubtotal?: number
+	hasMatchupStarted: boolean
 	goalieStartsOverrides: Record<number, number | null>
 	onGoalieStartsChange: (espnPlayerId: number, starts: number | null) => void
 }) {
@@ -245,11 +314,19 @@ function RosterTableSection({
 
 	return (
 		<div className="mb-7">
-			<div className="flex items-center justify-between mb-2.5 px-1">
+			<div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 px-1">
 				<h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">{title}</h3>
 				{subtotal !== undefined && (
-					<div className="glass-pill rounded-full px-3 py-1 text-xs text-slate-300">
-						Section Total: <span className="font-bold text-white ml-1">{subtotal.toFixed(2)} FP</span>
+					<div className="flex items-center gap-2">
+						{hasMatchupStarted && scoredSubtotal !== undefined && (
+							<div className="glass-pill rounded-full px-3 py-1 text-xs text-slate-300">
+								Scored: <span className="font-bold text-white ml-1">{scoredSubtotal.toFixed(1)}</span>
+							</div>
+						)}
+						<div className="glass-pill rounded-full px-3 py-1 text-xs text-slate-300">
+							{hasMatchupStarted ? 'Proj Final:' : 'Week Proj:'}{' '}
+							<span className="font-bold text-sky-300 ml-1">{subtotal.toFixed(1)} FP</span>
+						</div>
 					</div>
 				)}
 			</div>
@@ -261,11 +338,15 @@ function RosterTableSection({
 							<tr>
 								<th className="px-3.5 py-3 text-left w-14">Slot</th>
 								<th className="px-3.5 py-3 text-left">Player</th>
-								<th className="px-3.5 py-3 text-left">Week Schedule & Matchups</th>
-								<th className="px-3.5 py-3 text-right hidden sm:table-cell">Season</th>
-								<th className="px-3.5 py-3 text-right hidden md:table-cell">Recent</th>
+								<th className="px-3.5 py-3 text-left">Week Schedule</th>
+								<th className="px-3.5 py-3 text-right hidden md:table-cell">Season</th>
 								<th className="px-3.5 py-3 text-right hidden lg:table-cell">Proj / G</th>
-								<th className="px-3.5 py-3 text-right">Week Proj</th>
+								{hasMatchupStarted && (
+									<th className="px-3.5 py-3 text-right">Scored / Pace</th>
+								)}
+								<th className="px-3.5 py-3 text-right">
+									{hasMatchupStarted ? 'Live Proj' : 'Week Proj'}
+								</th>
 							</tr>
 						</thead>
 						<tbody className="divide-y divide-white/[0.07]">
@@ -274,6 +355,23 @@ function RosterTableSection({
 								const isGoalie = p.playerProfile?.position === 'G' || p.espn.defaultPosition === 'G'
 								const breakdown = p.projectionBreakdown
 								const override = goalieStartsOverrides[p.espn.espnPlayerId]
+								const ruledOut = isESPNPlayerRuledOut(p.espn)
+								const denom = Math.max(p.expectedWeeklyPointTotal, p.actualWeekPoints, 0.1)
+								const progressPct =
+									hasMatchupStarted && p.actualWeekPoints > 0
+										? Math.min(100, Math.max(4, Math.round((p.actualWeekPoints / denom) * 100)))
+										: 0
+								const progressColor =
+									p.paceDelta !== null && p.paceDelta >= 0.75
+										? 'bg-emerald-400'
+										: p.paceDelta !== null && p.paceDelta <= -0.75
+											? 'bg-rose-400'
+											: 'bg-sky-400'
+								const showOrigSubtext =
+									hasMatchupStarted &&
+									!ruledOut &&
+									p.paceDelta !== null &&
+									Math.abs(p.liveUpdatedProjection - p.expectedWeeklyPointTotal) >= 0.1
 
 								return (
 									<Fragment key={p.espn.espnPlayerId}>
@@ -347,43 +445,66 @@ function RosterTableSection({
 															<span
 																key={gp.gameId}
 																className={`text-[11px] px-2 py-0.5 rounded-full font-medium border ${
-																	gp.matchupRating === 'Favorable'
-																		? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25'
-																		: gp.matchupRating === 'Tough'
-																			? 'bg-rose-500/15 text-rose-300 border-rose-400/25'
-																			: 'bg-white/[0.06] text-slate-300 border-white/10'
+																	gp.isCompleted
+																		? 'bg-white/[0.03] text-slate-500 border-white/[0.06] line-through'
+																		: gp.matchupRating === 'Favorable'
+																			? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/25'
+																			: gp.matchupRating === 'Tough'
+																				? 'bg-rose-500/15 text-rose-300 border-rose-400/25'
+																				: 'bg-white/[0.06] text-slate-300 border-white/10'
 																}`}
-																title={`${gp.matchupNote} • ${gp.projectedPoints.toFixed(2)} FP`}
+																title={`${gp.isCompleted ? 'Completed • ' : ''}${gp.matchupNote} • ${gp.projectedPoints.toFixed(2)} FP`}
 															>
+																{gp.isCompleted ? '✓ ' : ''}
 																{gp.isHome ? 'vs' : '@'} {gp.opponentAbbrev}
 															</span>
 														))}
 													</div>
 												)}
 											</td>
-											<td className="px-3.5 py-3 text-right text-slate-200 hidden sm:table-cell">
-												{breakdown ? breakdown.seasonAvgPerGame.toFixed(2) : '—'}
-											</td>
 											<td className="px-3.5 py-3 text-right text-slate-200 hidden md:table-cell">
-												{breakdown ? breakdown.recentAvgPerGame.toFixed(2) : '—'}
+												{breakdown ? breakdown.seasonAvgPerGame.toFixed(2) : '—'}
 											</td>
 											<td className="px-3.5 py-3 text-right text-slate-200 hidden lg:table-cell">
 												{breakdown ? breakdown.projectedPerGame.toFixed(2) : '—'}
 											</td>
-											<td className="px-3.5 py-3 text-right">
-												<div className="flex items-center justify-end gap-2.5">
-													<div>
-														<div
-															className={`text-base font-bold ${
-																isESPNPlayerRuledOut(p.espn)
-																	? 'text-slate-500'
-																	: 'text-sky-300'
+											{hasMatchupStarted && (
+												<td className="px-3.5 py-3 text-right">
+													<div className="flex flex-col items-end gap-0.5">
+														<span
+															className={`text-sm font-bold ${
+																p.actualWeekPoints > 0
+																	? 'text-white'
+																	: p.actualWeekPoints < 0
+																		? 'text-rose-300'
+																		: 'text-slate-500'
 															}`}
 														>
-															{p.expectedWeeklyPointTotal.toFixed(2)}
+															{p.actualWeekPoints.toFixed(1)}
+														</span>
+														<PaceBadge delta={p.paceDelta} />
+													</div>
+												</td>
+											)}
+											<td className="px-3.5 py-3 text-right">
+												<div className="flex items-center justify-end gap-2.5">
+													<div className="min-w-[68px]">
+														<div
+															className={`text-base font-bold ${
+																ruledOut ? 'text-slate-500' : 'text-sky-300'
+															}`}
+														>
+															{(hasMatchupStarted
+																? p.liveUpdatedProjection
+																: p.expectedWeeklyPointTotal
+															).toFixed(2)}
 														</div>
-														{isESPNPlayerRuledOut(p.espn) ? (
+														{ruledOut ? (
 															<div className="text-[11px] text-rose-300/80">Ruled out</div>
+														) : showOrigSubtext ? (
+															<div className="text-[10px] text-slate-400">
+																orig {p.expectedWeeklyPointTotal.toFixed(1)}
+															</div>
 														) : (
 															isGoalie &&
 															breakdown && (
@@ -391,6 +512,14 @@ function RosterTableSection({
 																	{breakdown.projectedStarts} / {p.games.length} starts
 																</div>
 															)
+														)}
+														{hasMatchupStarted && !ruledOut && p.expectedWeeklyPointTotal > 0 && (
+															<div className="w-16 ml-auto h-1 bg-white/10 rounded-full overflow-hidden mt-1">
+																<div
+																	className={`h-full rounded-full ${progressColor}`}
+																	style={{ width: `${progressPct}%` }}
+																/>
+															</div>
 														)}
 													</div>
 													<FontAwesomeIcon
@@ -402,8 +531,36 @@ function RosterTableSection({
 										</tr>
 										{isExpanded && (
 											<tr className="bg-slate-950/45">
-												<td colSpan={7} className="px-4 py-4">
+												<td colSpan={hasMatchupStarted ? 7 : 6} className="px-4 py-4">
 													<div className="flex flex-col gap-3">
+														{hasMatchupStarted && p.paceDelta !== null && (
+															<div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 bg-white/[0.04] border border-white/10 rounded-xl px-3 py-2">
+																<span>
+																	Actual:{' '}
+																	<strong className="text-white">
+																		{p.actualWeekPoints.toFixed(1)} FP
+																	</strong>{' '}
+																	({p.completedGamesCount} completed GP)
+																</span>
+																<span className="text-slate-500">•</span>
+																<span>
+																	Expected so far:{' '}
+																	<strong className="text-white">
+																		{p.completedGamesProjected.toFixed(1)} FP
+																	</strong>
+																</span>
+																<span className="text-slate-500">•</span>
+																<span>
+																	Remaining:{' '}
+																	<strong className="text-sky-300">
+																		+{p.remainingWeeklyPointTotal.toFixed(1)} FP
+																	</strong>{' '}
+																	({p.remainingGames.length} GP left)
+																</span>
+																<PaceBadge delta={p.paceDelta} />
+															</div>
+														)}
+
 														{isGoalie && p.games.length > 0 && (
 															<div
 																className="flex flex-wrap items-center gap-1.5 text-xs"
@@ -468,12 +625,21 @@ function RosterTableSection({
 																	return (
 																		<div
 																			key={g.id}
-																			className="glass-card rounded-xl p-3 text-xs flex justify-between items-center"
+																			className={`glass-card rounded-xl p-3 text-xs flex justify-between items-center ${
+																				gp.isCompleted ? 'opacity-65' : ''
+																			}`}
 																		>
 																			<div>
-																				<div className="font-semibold text-white">
-																					{gp.isHome ? 'vs' : '@'}{' '}
-																					{gp.opponentAbbrev}
+																				<div className="font-semibold text-white flex items-center gap-1.5">
+																					<span>
+																						{gp.isHome ? 'vs' : '@'}{' '}
+																						{gp.opponentAbbrev}
+																					</span>
+																					{gp.isCompleted && (
+																						<span className="text-[10px] uppercase px-1.5 py-0.5 rounded-full bg-white/10 text-slate-300">
+																							Final
+																						</span>
+																					)}
 																				</div>
 																				<div className="text-slate-400 mt-0.5">
 																					{DateService.convertToReadableDateFromUTC(
@@ -489,7 +655,11 @@ function RosterTableSection({
 																					{gp.projectedPoints.toFixed(2)}
 																				</div>
 																				<div className="text-[10px] text-slate-400">
-																					{isGoalie ? 'FP / start' : 'FP'}
+																					{gp.isCompleted
+																						? 'pre-game proj'
+																						: isGoalie
+																							? 'FP / start'
+																							: 'FP'}
 																				</div>
 																			</div>
 																		</div>
@@ -792,10 +962,19 @@ export default function MyTeamDashboard() {
 	const totalCombined = myFinal + oppFinal
 	const myWinSharePct = totalCombined > 0 ? Math.round((myFinal / totalCombined) * 100) : 50
 	const projectedEdge = myFinal - oppFinal
+	const hasMatchupStarted = Boolean(
+		computedMyTeam &&
+			(computedMyTeam.liveScore !== 0 ||
+				(computedOpponent?.liveScore ?? 0) !== 0 ||
+				computedMyTeam.roster.some((p) => p.completedGamesCount > 0) ||
+				computedOpponent?.roster.some((p) => p.completedGamesCount > 0)),
+	)
 	const expectedGamesDiff =
 		computedMyTeam && computedOpponent
 			? RoundingService.roundToDecimal(
-					computedMyTeam.starterExpectedGames - computedOpponent.starterExpectedGames,
+					(hasMatchupStarted
+						? computedMyTeam.starterRemainingExpectedGames - computedOpponent.starterRemainingExpectedGames
+						: computedMyTeam.starterExpectedGames - computedOpponent.starterExpectedGames),
 					1,
 				)
 			: 0
@@ -940,8 +1119,14 @@ export default function MyTeamDashboard() {
 						className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-40 w-96 rounded-full bg-sky-400/15 blur-3xl"
 					/>
 					<div className="relative">
-						<div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-sky-300/80 text-center mb-4">
-							Week {data?.matchupPeriodId} Projected Matchup Scoreboard
+						<div className="flex items-center justify-center gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-sky-300/80 mb-4">
+							{hasMatchupStarted && (
+								<span className="inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+							)}
+							<span>
+								Week {data?.matchupPeriodId}{' '}
+								{hasMatchupStarted ? 'Live Matchup Scoreboard' : 'Projected Matchup Scoreboard'}
+							</span>
 						</div>
 
 						<div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
@@ -953,24 +1138,52 @@ export default function MyTeamDashboard() {
 								<div className="text-xl font-bold text-white truncate mt-0.5">
 									{computedMyTeam.team.name}
 								</div>
-								<div className="mt-2 flex items-baseline justify-center md:justify-start gap-2">
-									<span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
-										{computedMyTeam.projectedFinalScore.toFixed(1)}
-									</span>
-									<span className="text-xs text-slate-400">proj final</span>
-								</div>
-								<div className="text-xs text-slate-300 mt-1.5">
-									Live: {computedMyTeam.liveScore.toFixed(1)} + Rem:{' '}
-									{computedMyTeam.starterRemainingProjected.toFixed(1)} • Bench:{' '}
-									{computedMyTeam.benchProjectedTotal.toFixed(1)}
-								</div>
+
+								{hasMatchupStarted ? (
+									<>
+										<div className="mt-2 flex items-baseline justify-center md:justify-start gap-2.5">
+											<span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
+												{computedMyTeam.liveScore.toFixed(1)}
+											</span>
+											<span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+												pts
+											</span>
+										</div>
+										<div className="mt-2 flex flex-wrap items-center justify-center md:justify-start gap-2">
+											<span className="text-sm font-semibold text-sky-300">
+												Proj: {computedMyTeam.projectedFinalScore.toFixed(1)}
+											</span>
+											<PaceBadge delta={computedMyTeam.teamPaceDelta} />
+										</div>
+										<div className="text-xs text-slate-400 mt-1.5">
+											Rem: +{computedMyTeam.starterRemainingProjected.toFixed(1)} FP • Bench:{' '}
+											{computedMyTeam.benchProjectedTotal.toFixed(1)}
+										</div>
+									</>
+								) : (
+									<>
+										<div className="mt-2 flex items-baseline justify-center md:justify-start gap-2">
+											<span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
+												{computedMyTeam.projectedFinalScore.toFixed(1)}
+											</span>
+											<span className="text-xs text-slate-400">proj final</span>
+										</div>
+										<div className="text-xs text-slate-300 mt-1.5">
+											Bench: {computedMyTeam.benchProjectedTotal.toFixed(1)} FP
+										</div>
+									</>
+								)}
+
 								<div className="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-center md:justify-start gap-2 text-xs">
 									<span className="font-semibold text-sky-300">
-										{computedMyTeam.starterExpectedGames.toFixed(1)} Exp GP
+										{hasMatchupStarted
+											? `${computedMyTeam.starterRemainingExpectedGames.toFixed(1)} GP left`
+											: `${computedMyTeam.starterExpectedGames.toFixed(1)} Exp GP`}
 									</span>
 									<span className="text-slate-400">
-										({computedMyTeam.starterSkaterGames} Skater +{' '}
-										{computedMyTeam.starterGoalieStarts.toFixed(1)} G)
+										{hasMatchupStarted
+											? `of ${computedMyTeam.starterExpectedGames.toFixed(1)} (${computedMyTeam.starterSkaterGames} Skater + ${computedMyTeam.starterGoalieStarts.toFixed(1)} G)`
+											: `(${computedMyTeam.starterSkaterGames} Skater + ${computedMyTeam.starterGoalieStarts.toFixed(1)} G)`}
 									</span>
 								</div>
 							</div>
@@ -989,9 +1202,9 @@ export default function MyTeamDashboard() {
 											}`}
 										>
 											{projectedEdge > 0.5
-												? `${computedMyTeam.team.abbrev} favored by +${projectedEdge.toFixed(1)} FP`
+												? `${computedMyTeam.team.abbrev} proj +${projectedEdge.toFixed(1)} FP`
 												: projectedEdge < -0.5
-													? `${computedOpponent.team.abbrev} favored by +${Math.abs(projectedEdge).toFixed(1)} FP`
+													? `${computedOpponent.team.abbrev} proj +${Math.abs(projectedEdge).toFixed(1)} FP`
 													: 'Projected Toss-Up'}
 										</div>
 										<div className="w-full h-3 bg-rose-500/40 rounded-full overflow-hidden mt-4 p-0.5 border border-white/10">
@@ -1009,13 +1222,19 @@ export default function MyTeamDashboard() {
 											</span>
 										</div>
 										<div className="glass-pill mt-3.5 text-xs text-slate-300 px-3.5 py-1.5 rounded-full">
-											Expected GP:{' '}
+											{hasMatchupStarted ? 'GP Left:' : 'Expected GP:'}{' '}
 											<span className="font-semibold text-white">
-												{computedMyTeam.starterExpectedGames.toFixed(1)}
+												{(hasMatchupStarted
+													? computedMyTeam.starterRemainingExpectedGames
+													: computedMyTeam.starterExpectedGames
+												).toFixed(1)}
 											</span>{' '}
 											vs{' '}
 											<span className="font-semibold text-white">
-												{computedOpponent.starterExpectedGames.toFixed(1)}
+												{(hasMatchupStarted
+													? computedOpponent.starterRemainingExpectedGames
+													: computedOpponent.starterExpectedGames
+												).toFixed(1)}
 											</span>
 											{Math.abs(expectedGamesDiff) >= 0.1 && (
 												<span
@@ -1043,24 +1262,52 @@ export default function MyTeamDashboard() {
 									<div className="text-xl font-bold text-white truncate mt-0.5">
 										{computedOpponent.team.name}
 									</div>
-									<div className="mt-2 flex items-baseline justify-center md:justify-end gap-2">
-										<span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
-											{computedOpponent.projectedFinalScore.toFixed(1)}
-										</span>
-										<span className="text-xs text-slate-400">proj final</span>
-									</div>
-									<div className="text-xs text-slate-300 mt-1.5">
-										Live: {computedOpponent.liveScore.toFixed(1)} + Rem:{' '}
-										{computedOpponent.starterRemainingProjected.toFixed(1)} • Bench:{' '}
-										{computedOpponent.benchProjectedTotal.toFixed(1)}
-									</div>
+
+									{hasMatchupStarted ? (
+										<>
+											<div className="mt-2 flex items-baseline justify-center md:justify-end gap-2.5">
+												<span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
+													{computedOpponent.liveScore.toFixed(1)}
+												</span>
+												<span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+													pts
+												</span>
+											</div>
+											<div className="mt-2 flex flex-wrap items-center justify-center md:justify-end gap-2">
+												<PaceBadge delta={computedOpponent.teamPaceDelta} />
+												<span className="text-sm font-semibold text-sky-300">
+													Proj: {computedOpponent.projectedFinalScore.toFixed(1)}
+												</span>
+											</div>
+											<div className="text-xs text-slate-400 mt-1.5">
+												Rem: +{computedOpponent.starterRemainingProjected.toFixed(1)} FP •
+												Bench: {computedOpponent.benchProjectedTotal.toFixed(1)}
+											</div>
+										</>
+									) : (
+										<>
+											<div className="mt-2 flex items-baseline justify-center md:justify-end gap-2">
+												<span className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
+													{computedOpponent.projectedFinalScore.toFixed(1)}
+												</span>
+												<span className="text-xs text-slate-400">proj final</span>
+											</div>
+											<div className="text-xs text-slate-300 mt-1.5">
+												Bench: {computedOpponent.benchProjectedTotal.toFixed(1)} FP
+											</div>
+										</>
+									)}
+
 									<div className="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-center md:justify-end gap-2 text-xs">
 										<span className="font-semibold text-sky-300">
-											{computedOpponent.starterExpectedGames.toFixed(1)} Exp GP
+											{hasMatchupStarted
+												? `${computedOpponent.starterRemainingExpectedGames.toFixed(1)} GP left`
+												: `${computedOpponent.starterExpectedGames.toFixed(1)} Exp GP`}
 										</span>
 										<span className="text-slate-400">
-											({computedOpponent.starterSkaterGames} Skater +{' '}
-											{computedOpponent.starterGoalieStarts.toFixed(1)} G)
+											{hasMatchupStarted
+												? `of ${computedOpponent.starterExpectedGames.toFixed(1)} (${computedOpponent.starterSkaterGames} Skater + ${computedOpponent.starterGoalieStarts.toFixed(1)} G)`
+												: `(${computedOpponent.starterSkaterGames} Skater + ${computedOpponent.starterGoalieStarts.toFixed(1)} G)`}
 										</span>
 									</div>
 								</div>
@@ -1166,7 +1413,9 @@ export default function MyTeamDashboard() {
 							<RosterTableSection
 								title="Active Starters"
 								players={starters}
-								subtotal={activeTeam?.starterProjectedTotal}
+								subtotal={hasMatchupStarted ? activeTeam?.projectedFinalScore : activeTeam?.starterProjectedTotal}
+								scoredSubtotal={activeTeam?.liveScore}
+								hasMatchupStarted={hasMatchupStarted}
 								goalieStartsOverrides={goalieStartsOverrides}
 								onGoalieStartsChange={handleGoalieStartsChange}
 							/>
@@ -1174,12 +1423,14 @@ export default function MyTeamDashboard() {
 								title="Bench"
 								players={bench}
 								subtotal={activeTeam?.benchProjectedTotal}
+								hasMatchupStarted={hasMatchupStarted}
 								goalieStartsOverrides={goalieStartsOverrides}
 								onGoalieStartsChange={handleGoalieStartsChange}
 							/>
 							<RosterTableSection
 								title="Injured Reserve"
 								players={ir}
+								hasMatchupStarted={hasMatchupStarted}
 								goalieStartsOverrides={goalieStartsOverrides}
 								onGoalieStartsChange={handleGoalieStartsChange}
 							/>

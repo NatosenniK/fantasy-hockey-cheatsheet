@@ -20,43 +20,59 @@ import { NHLTeamAPI } from '@/app/lib/api/external/nhl/nhl-teams.api'
 import { LeagueTeamMetrics } from '@/app/lib/api/external/nhl/nhl-teams.types'
 import { DEFAULT_SCORING_SETTINGS, ScoringSettings } from '@/app/lib/config'
 import { PlayerStatCalcUtil } from '@/app/utils/calculate-stats.util'
+import { DateService } from '@/app/utils/date.util'
 import { RoundingService } from '@/app/utils/rounding-util'
 
-const COMPLETED_GAME_STATES = new Set(['FINAL', 'OFF'])
+const COMPLETED_GAME_STATES = new Set(['FINAL', 'OFF', 'OVER'])
 
-function isGameRemaining(game: { gameState?: string }): boolean {
-	if (!game.gameState) return true
-	return !COMPLETED_GAME_STATES.has(game.gameState)
+function isGameRemaining(game: { gameState?: string; gameDate?: string }, todayEasternKey: string): boolean {
+	if (game.gameState && COMPLETED_GAME_STATES.has(game.gameState)) {
+		return false
+	}
+	if (game.gameDate && game.gameDate < todayEasternKey) {
+		return false
+	}
+	return true
 }
 
 function projectRosterFromBulk(
 	rawRoster: ESPNRosterPlayerRaw[],
 	teamSummary: ESPNTeamSummary,
 	liveScore: number,
+	playerPointsMap: Map<number, number>,
 	bulkSnapshot: LeagueBulkSnapshot,
 	teamScheduleMap: Map<string, Games>,
 	leagueTeamMetrics: LeagueTeamMetrics,
 	scoring: ScoringSettings,
 ): ProjectedTeamData {
+	const todayEasternKey = DateService.getEasternDateKey()
 	const projectedPlayers: ProjectedRosterPlayer[] = rawRoster.map((entry) => {
 		const isGoalie = entry.defaultPosition === 'G'
+		const actualWeekPoints = RoundingService.roundToDecimal(playerPointsMap.get(entry.espnPlayerId) ?? 0, 2)
 		const matchedPlayer =
 			entry.proTeamAbbrev !== 'FA'
 				? matchAndBuildBulkPlayer(bulkSnapshot, entry.fullName, entry.proTeamAbbrev, isGoalie)
 				: null
 
 		if (!matchedPlayer) {
+			const fallbackGames = teamScheduleMap.get(entry.proTeamAbbrev) ?? []
+			const fallbackRemaining = fallbackGames.filter((g) => isGameRemaining(g, todayEasternKey))
 			return {
 				espn: entry,
 				matched: false,
 				nhlPlayerId: null,
 				playerProfile: null,
-				games: teamScheduleMap.get(entry.proTeamAbbrev) ?? [],
-				remainingGames: (teamScheduleMap.get(entry.proTeamAbbrev) ?? []).filter(isGameRemaining),
+				games: fallbackGames,
+				remainingGames: fallbackRemaining,
 				recentPerformance: [],
 				realtimeStats: null,
+				actualWeekPoints,
+				completedGamesCount: fallbackGames.length - fallbackRemaining.length,
+				completedGamesProjected: 0,
 				expectedWeeklyPointTotal: 0,
 				remainingWeeklyPointTotal: 0,
+				liveUpdatedProjection: actualWeekPoints,
+				paceDelta: null,
 				gameProjections: [],
 				remainingGameProjections: [],
 				projectionBreakdown: null,
@@ -65,58 +81,69 @@ function projectRosterFromBulk(
 
 		const { nhlPlayerId, teamAbbrev, playerProfile, recentPerformance, realtimeStats } = matchedPlayer
 		const games = teamScheduleMap.get(teamAbbrev) ?? teamScheduleMap.get(entry.proTeamAbbrev) ?? []
-		const remainingGames = games.filter(isGameRemaining)
+		const remainingGames = games.filter((g) => isGameRemaining(g, todayEasternKey))
+		const completedGameIds = new Set(
+			games.filter((g) => !isGameRemaining(g, todayEasternKey)).map((g) => String(g.id)),
+		)
+		const completedGamesCount = completedGameIds.size
 		const ruledOut = isESPNPlayerRuledOut(entry)
 
-		if (playerProfile.position === 'G') {
-			const fullCalc = PlayerStatCalcUtil.calculateGoalie(playerProfile, games, {}, recentPerformance, {
-				leagueTeamMetrics,
-				scoring,
-			})
-			const remCalc =
-				remainingGames.length === games.length
-					? fullCalc
-					: PlayerStatCalcUtil.calculateGoalie(playerProfile, remainingGames, {}, recentPerformance, {
-							leagueTeamMetrics,
-							scoring,
-						})
-
-			return {
-				espn: entry,
-				matched: true,
-				nhlPlayerId,
-				playerProfile,
-				games,
-				remainingGames,
-				recentPerformance,
-				realtimeStats: null,
-				expectedWeeklyPointTotal: ruledOut ? 0 : fullCalc.expectedWeeklyPointTotal,
-				remainingWeeklyPointTotal: ruledOut ? 0 : remCalc.expectedWeeklyPointTotal,
-				gameProjections: ruledOut
-					? fullCalc.gameProjections.map((gp) => ({ ...gp, projectedPoints: 0 }))
-					: fullCalc.gameProjections,
-				remainingGameProjections: ruledOut
-					? remCalc.gameProjections.map((gp) => ({ ...gp, projectedPoints: 0 }))
-					: remCalc.gameProjections,
-				projectionBreakdown: ruledOut
-					? { ...fullCalc.projectionBreakdown, projectedStarts: 0 }
-					: fullCalc.projectionBreakdown,
-			}
-		}
-
-		const fullCalc = PlayerStatCalcUtil.calculateSkater(playerProfile, games, {}, recentPerformance, {
-			realtimeStats,
-			leagueTeamMetrics,
-			scoring,
-		})
-		const remCalc =
-			remainingGames.length === games.length
-				? fullCalc
-				: PlayerStatCalcUtil.calculateSkater(playerProfile, remainingGames, {}, recentPerformance, {
+		const fullCalc =
+			playerProfile.position === 'G'
+				? PlayerStatCalcUtil.calculateGoalie(playerProfile, games, {}, recentPerformance, {
+						leagueTeamMetrics,
+						scoring,
+					})
+				: PlayerStatCalcUtil.calculateSkater(playerProfile, games, {}, recentPerformance, {
 						realtimeStats,
 						leagueTeamMetrics,
 						scoring,
 					})
+
+		const remCalc =
+			remainingGames.length === games.length
+				? fullCalc
+				: playerProfile.position === 'G'
+					? PlayerStatCalcUtil.calculateGoalie(playerProfile, remainingGames, {}, recentPerformance, {
+							leagueTeamMetrics,
+							scoring,
+						})
+					: PlayerStatCalcUtil.calculateSkater(playerProfile, remainingGames, {}, recentPerformance, {
+							realtimeStats,
+							leagueTeamMetrics,
+							scoring,
+						})
+
+		const expectedWeekly = ruledOut ? 0 : fullCalc.expectedWeeklyPointTotal
+		const remainingWeekly = ruledOut ? 0 : remCalc.expectedWeeklyPointTotal
+		const completedGamesProjected = RoundingService.roundToDecimal(
+			Math.max(0, expectedWeekly - remainingWeekly),
+			2,
+		)
+		const liveUpdatedProjection = RoundingService.roundToDecimal(actualWeekPoints + remainingWeekly, 2)
+
+		const shouldShowPace =
+			!ruledOut &&
+			(entry.isStarter || actualWeekPoints !== 0) &&
+			(playerProfile.position === 'G'
+				? actualWeekPoints !== 0 || completedGamesCount >= 2
+				: completedGamesCount > 0 || actualWeekPoints !== 0)
+
+		const paceDelta = shouldShowPace
+			? RoundingService.roundToDecimal(actualWeekPoints - completedGamesProjected, 2)
+			: null
+
+		const taggedGameProjections = fullCalc.gameProjections.map((gp) => ({
+			...gp,
+			projectedPoints: ruledOut ? 0 : gp.projectedPoints,
+			isCompleted: completedGameIds.has(gp.gameId),
+		}))
+
+		const taggedRemProjections = remCalc.gameProjections.map((gp) => ({
+			...gp,
+			projectedPoints: ruledOut ? 0 : gp.projectedPoints,
+			isCompleted: false,
+		}))
 
 		return {
 			espn: entry,
@@ -126,16 +153,20 @@ function projectRosterFromBulk(
 			games,
 			remainingGames,
 			recentPerformance,
-			realtimeStats,
-			expectedWeeklyPointTotal: ruledOut ? 0 : fullCalc.expectedWeeklyPointTotal,
-			remainingWeeklyPointTotal: ruledOut ? 0 : remCalc.expectedWeeklyPointTotal,
-			gameProjections: ruledOut
-				? fullCalc.gameProjections.map((gp) => ({ ...gp, projectedPoints: 0 }))
-				: fullCalc.gameProjections,
-			remainingGameProjections: ruledOut
-				? remCalc.gameProjections.map((gp) => ({ ...gp, projectedPoints: 0 }))
-				: remCalc.gameProjections,
-			projectionBreakdown: fullCalc.projectionBreakdown,
+			realtimeStats: playerProfile.position === 'G' ? null : realtimeStats,
+			actualWeekPoints,
+			completedGamesCount,
+			completedGamesProjected,
+			expectedWeeklyPointTotal: expectedWeekly,
+			remainingWeeklyPointTotal: remainingWeekly,
+			liveUpdatedProjection,
+			paceDelta,
+			gameProjections: taggedGameProjections,
+			remainingGameProjections: taggedRemProjections,
+			projectionBreakdown:
+				ruledOut && playerProfile.position === 'G'
+					? { ...fullCalc.projectionBreakdown, projectedStarts: 0 }
+					: fullCalc.projectionBreakdown,
 		}
 	})
 
@@ -171,12 +202,18 @@ function projectRosterFromBulk(
 		}
 	}
 
+	const roundedStarterProj = RoundingService.roundToDecimal(starterProjectedTotal, 2)
+	const roundedStarterRem = RoundingService.roundToDecimal(starterRemainingProjected, 2)
+	const projectedFinalScore = RoundingService.roundToDecimal(liveScore + roundedStarterRem, 2)
+	const teamPaceDelta = RoundingService.roundToDecimal(projectedFinalScore - roundedStarterProj, 2)
+
 	return {
 		team: teamSummary,
 		liveScore: RoundingService.roundToDecimal(liveScore, 2),
-		starterProjectedTotal: RoundingService.roundToDecimal(starterProjectedTotal, 2),
-		starterRemainingProjected: RoundingService.roundToDecimal(starterRemainingProjected, 2),
-		projectedFinalScore: RoundingService.roundToDecimal(liveScore + starterRemainingProjected, 2),
+		starterProjectedTotal: roundedStarterProj,
+		starterRemainingProjected: roundedStarterRem,
+		projectedFinalScore,
+		teamPaceDelta,
 		benchProjectedTotal: RoundingService.roundToDecimal(benchProjectedTotal, 2),
 		starterExpectedGames: RoundingService.roundToDecimal(starterExpectedGames, 1),
 		starterRemainingExpectedGames: RoundingService.roundToDecimal(starterRemainingExpectedGames, 1),
@@ -202,6 +239,7 @@ async function handleRequest(credentials: ESPNCredentialsInput) {
 		leagueData.myRosterRaw,
 		leagueData.myTeamSummary,
 		leagueData.myLiveScore,
+		leagueData.myPlayerPointsMap,
 		bulkSnapshot,
 		teamScheduleMap,
 		leagueTeamMetrics,
@@ -213,6 +251,7 @@ async function handleRequest(credentials: ESPNCredentialsInput) {
 				leagueData.opponentRosterRaw,
 				leagueData.opponentTeamSummary,
 				leagueData.oppLiveScore,
+				leagueData.oppPlayerPointsMap,
 				bulkSnapshot,
 				teamScheduleMap,
 				leagueTeamMetrics,

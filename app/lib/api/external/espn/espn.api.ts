@@ -348,17 +348,25 @@ interface ESPNRawTeam {
 	}
 }
 
+interface ESPNRawMatchupSide {
+	teamId: number
+	totalPoints?: number
+	totalPointsLive?: number
+	rosterForMatchupPeriod?: {
+		entries?: Array<{
+			playerId: number
+			playerPoolEntry?: {
+				appliedStatTotal?: number
+			}
+		}>
+	}
+}
+
 interface ESPNRawScheduleItem {
 	id: number
 	matchupPeriodId: number
-	home?: {
-		teamId: number
-		totalPoints?: number
-	}
-	away?: {
-		teamId: number
-		totalPoints?: number
-	}
+	home?: ESPNRawMatchupSide
+	away?: ESPNRawMatchupSide
 }
 
 interface ESPNRawLeagueResponse {
@@ -391,7 +399,7 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 		throw new Error('ESPN League ID is required. Connect your league or set ESPN_LEAGUE_ID in .env.local.')
 	}
 
-	const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/${season}/segments/0/leagues/${encodeURIComponent(leagueId)}?view=mTeam&view=mRoster&view=mMatchup&view=mSettings`
+	const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/${season}/segments/0/leagues/${encodeURIComponent(leagueId)}?view=mTeam&view=mRoster&view=mMatchup&view=mMatchupScore&view=mSettings`
 
 	const headers: Record<string, string> = {
 		Accept: 'application/json',
@@ -403,7 +411,7 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 
 	const response = await fetch(url, {
 		headers,
-		next: { revalidate: 120 },
+		cache: 'no-store',
 	})
 
 	if (response.status === 401 || response.status === 403) {
@@ -469,12 +477,30 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 	let opponentRawTeam: ESPNRawTeam | null = null
 	let myLiveScore = 0
 	let oppLiveScore = 0
+	const myPlayerPointsMap = new Map<number, number>()
+	const oppPlayerPointsMap = new Map<number, number>()
+
+	const extractPlayerPoints = (side?: ESPNRawMatchupSide, targetMap?: Map<number, number>) => {
+		if (!side || !targetMap) return
+		for (const entry of side.rosterForMatchupPeriod?.entries ?? []) {
+			if (entry.playerId && typeof entry.playerPoolEntry?.appliedStatTotal === 'number') {
+				targetMap.set(entry.playerId, entry.playerPoolEntry.appliedStatTotal)
+			}
+		}
+	}
 
 	if (currentMatchup) {
 		const isHome = currentMatchup.home?.teamId === myRawTeam.id
-		myLiveScore = isHome ? currentMatchup.home?.totalPoints || 0 : currentMatchup.away?.totalPoints || 0
-		oppLiveScore = isHome ? currentMatchup.away?.totalPoints || 0 : currentMatchup.home?.totalPoints || 0
-		const oppId = isHome ? currentMatchup.away?.teamId : currentMatchup.home?.teamId
+		const mySide = isHome ? currentMatchup.home : currentMatchup.away
+		const oppSide = isHome ? currentMatchup.away : currentMatchup.home
+
+		myLiveScore = mySide?.totalPointsLive ?? mySide?.totalPoints ?? 0
+		oppLiveScore = oppSide?.totalPointsLive ?? oppSide?.totalPoints ?? 0
+
+		extractPlayerPoints(mySide, myPlayerPointsMap)
+		extractPlayerPoints(oppSide, oppPlayerPointsMap)
+
+		const oppId = oppSide?.teamId
 		opponentRawTeam = rawTeams.find((t) => t.id === oppId) ?? null
 	}
 
@@ -520,9 +546,11 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 		myTeamSummary: teams.find((t) => t.id === myRawTeam.id)!,
 		myRosterRaw: mapRoster(myRawTeam),
 		myLiveScore,
+		myPlayerPointsMap,
 		opponentTeamSummary: opponentRawTeam ? teams.find((t) => t.id === opponentRawTeam.id) ?? null : null,
 		opponentRosterRaw: opponentRawTeam ? mapRoster(opponentRawTeam) : [],
 		oppLiveScore,
+		oppPlayerPointsMap,
 		leagueScoringFromESPN: parseESPNScoringItems(data.settings?.scoringSettings?.scoringItems),
 		usingEnvCredentials,
 	}

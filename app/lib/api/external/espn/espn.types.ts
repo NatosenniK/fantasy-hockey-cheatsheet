@@ -63,8 +63,13 @@ export interface ProjectedRosterPlayer {
 	remainingGames: Games
 	recentPerformance: GameLogs
 	realtimeStats: SkaterRealtimeStats | null
+	actualWeekPoints: number
+	completedGamesCount: number
+	completedGamesProjected: number
 	expectedWeeklyPointTotal: number
 	remainingWeeklyPointTotal: number
+	liveUpdatedProjection: number
+	paceDelta: number | null
 	gameProjections: GameProjection[]
 	remainingGameProjections: GameProjection[]
 	projectionBreakdown: ProjectionBreakdown | null
@@ -76,6 +81,7 @@ export interface ProjectedTeamData {
 	starterProjectedTotal: number
 	starterRemainingProjected: number
 	projectedFinalScore: number
+	teamPaceDelta: number
 	benchProjectedTotal: number
 	starterExpectedGames: number
 	starterRemainingExpectedGames: number

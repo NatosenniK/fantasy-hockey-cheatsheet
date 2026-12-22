@@ -13,6 +13,7 @@ import {
 const statsApiBaseUrl = 'https://api.nhle.com/stats/rest/en'
 const webApiBaseUrl = 'https://api-web.nhle.com/v1'
 const BULK_CACHE_TTL_MS = 15 * 60 * 1000 // 15 minutes
+const SCHEDULE_LIVE_CACHE_TTL_MS = 2 * 60 * 1000 // 2 minutes so live/final gameStates stay fresh
 
 export interface BulkSkaterRow {
 	playerId: number
@@ -239,7 +240,7 @@ export async function fetchWeeklyScheduleByTeam(): Promise<Map<string, Games>> {
 	if (
 		weeklyScheduleCache &&
 		weeklyScheduleCache.weekKey === startDateStr &&
-		Date.now() - weeklyScheduleCache.fetchedAt < BULK_CACHE_TTL_MS
+		Date.now() - weeklyScheduleCache.fetchedAt < SCHEDULE_LIVE_CACHE_TTL_MS
 	) {
 		return weeklyScheduleCache.map
 	}
@@ -251,7 +252,7 @@ export async function fetchWeeklyScheduleByTeam(): Promise<Map<string, Games>> {
 	weeklyScheduleInFlight = (async () => {
 		try {
 			const res = await fetchNHLWithRetry(`${webApiBaseUrl}/schedule/${startDateStr}`, {
-				next: { revalidate: 900 },
+				cache: 'no-store',
 			})
 			const map = new Map<string, Games>()
 			if (!res.ok) return map

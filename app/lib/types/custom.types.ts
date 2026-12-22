@@ -16,6 +16,7 @@ export interface GameProjection {
 	matchupMultiplier: number
 	matchupRating: 'Favorable' | 'Neutral' | 'Tough'
 	matchupNote: string
+	isCompleted?: boolean
 }
 
 export interface ProjectionBreakdown {
