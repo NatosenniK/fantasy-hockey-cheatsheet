@@ -113,7 +113,6 @@ function recalculateTeam(
 		const liveUpdatedProjection = RoundingService.roundToDecimal(p.actualWeekPoints + remainingWeekly, 2)
 		const shouldShowPace =
 			!ruledOut &&
-			(p.espn.isStarter || p.actualWeekPoints !== 0) &&
 			(isGoalie
 				? p.actualWeekPoints !== 0 || p.completedGamesCount >= 2
 				: p.completedGamesCount > 0 || p.actualWeekPoints !== 0)
@@ -1830,7 +1829,24 @@ export default function MyTeamDashboard() {
 							<RosterTableSection
 								title={isPreviewingOptimal ? 'Optimal Bench (Preview)' : 'Bench'}
 								players={bench}
-								subtotal={isPreviewingOptimal ? optimalBenchTotal : activeTeam?.benchProjectedTotal}
+								subtotal={
+									isPreviewingOptimal
+										? optimalBenchTotal
+										: hasMatchupStarted
+											? RoundingService.roundToDecimal(
+													bench.reduce((sum, p) => sum + p.liveUpdatedProjection, 0),
+													2,
+												)
+											: activeTeam?.benchProjectedTotal
+								}
+								scoredSubtotal={
+									isPreviewingOptimal
+										? undefined
+										: RoundingService.roundToDecimal(
+												bench.reduce((sum, p) => sum + p.actualWeekPoints, 0),
+												2,
+											)
+								}
 								hasMatchupStarted={hasMatchupStarted && !isPreviewingOptimal}
 								goalieStartsOverrides={goalieStartsOverrides}
 								onGoalieStartsChange={handleGoalieStartsChange}

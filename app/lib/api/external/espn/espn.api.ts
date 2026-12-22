@@ -76,6 +76,8 @@ export const SLOT_SORT_ORDER: Record<number, number> = {
 
 // Server-side caches for matching ESPN player names + NHL team -> NHL playerId
 const nhlPlayerMatchCache = new Map<string, { playerId: number; teamAbbrev: string }>()
+const dailyScoringPointsCache = new Map<string, { fetchedAt: number; teamPlayerPoints: Map<number, Map<number, number>> }>()
+const DAILY_SCORING_TTL_MS = 10 * 60 * 1000 // 10 minutes for completed past scoring days
 const teamRosterCache = new Map<
 	string,
 	{ fetchedAt: number; players: Array<{ id: number; fullName: string; normName: string; positionCode: string }> }
@@ -352,6 +354,16 @@ interface ESPNRawMatchupSide {
 	teamId: number
 	totalPoints?: number
 	totalPointsLive?: number
+	pointsByScoringPeriod?: Record<string, number>
+	rosterForCurrentScoringPeriod?: {
+		entries?: Array<{
+			playerId: number
+			lineupSlotId?: number
+			playerPoolEntry?: {
+				appliedStatTotal?: number
+			}
+		}>
+	}
 	rosterForMatchupPeriod?: {
 		entries?: Array<{
 			playerId: number
@@ -499,20 +511,118 @@ export async function fetchESPNLeagueData(input: ESPNCredentialsInput = {}) {
 		}
 	}
 
+	const addCurrentPeriodPoints = (side?: ESPNRawMatchupSide, accumMap?: Map<number, number>) => {
+		if (!side || !accumMap) return
+		for (const entry of side.rosterForCurrentScoringPeriod?.entries ?? []) {
+			if (entry.playerId && typeof entry.playerPoolEntry?.appliedStatTotal === 'number') {
+				accumMap.set(entry.playerId, (accumMap.get(entry.playerId) ?? 0) + entry.playerPoolEntry.appliedStatTotal)
+			}
+		}
+	}
+
+	const fetchPastScoringPeriodPoints = async (
+		spId: number,
+		matchupPeriodId: number,
+	): Promise<Map<number, Map<number, number>>> => {
+		const cacheKey = `${leagueId}:${season}:${spId}`
+		const cached = dailyScoringPointsCache.get(cacheKey)
+		if (cached && Date.now() - cached.fetchedAt < DAILY_SCORING_TTL_MS) {
+			return cached.teamPlayerPoints
+		}
+
+		const teamPlayerPoints = new Map<number, Map<number, number>>()
+		try {
+			const spUrl = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/${season}/segments/0/leagues/${encodeURIComponent(leagueId)}?view=mMatchup&scoringPeriodId=${spId}`
+			const spRes = await fetch(spUrl, { headers, cache: 'no-store' })
+			if (!spRes.ok) return teamPlayerPoints
+			const spData = (await spRes.json()) as { schedule?: ESPNRawScheduleItem[] }
+			for (const item of spData.schedule ?? []) {
+				if (item.matchupPeriodId !== matchupPeriodId) continue
+				for (const side of [item.home, item.away]) {
+					if (!side?.teamId) continue
+					const pMap = teamPlayerPoints.get(side.teamId) ?? new Map<number, number>()
+					for (const entry of side.rosterForCurrentScoringPeriod?.entries ?? []) {
+						if (entry.playerId && typeof entry.playerPoolEntry?.appliedStatTotal === 'number') {
+							pMap.set(entry.playerId, entry.playerPoolEntry.appliedStatTotal)
+						}
+					}
+					teamPlayerPoints.set(side.teamId, pMap)
+				}
+			}
+			dailyScoringPointsCache.set(cacheKey, { fetchedAt: Date.now(), teamPlayerPoints })
+		} catch {
+			// Best-effort enrichment for bench points; never fail the primary request
+		}
+		return teamPlayerPoints
+	}
+
 	if (targetMatchup) {
 		const isHome = targetMatchup.home?.teamId === myRawTeam.id
 		const mySide = isHome ? targetMatchup.home : targetMatchup.away
 		const oppSide = isHome ? targetMatchup.away : targetMatchup.home
+
+		const oppId = oppSide?.teamId
+		opponentRawTeam = rawTeams.find((t) => t.id === oppId) ?? null
 
 		if (weekOffset === 0) {
 			myLiveScore = mySide?.totalPointsLive ?? mySide?.totalPoints ?? 0
 			oppLiveScore = oppSide?.totalPointsLive ?? oppSide?.totalPoints ?? 0
 			extractPlayerPoints(mySide, myPlayerPointsMap)
 			extractPlayerPoints(oppSide, oppPlayerPointsMap)
-		}
 
-		const oppId = oppSide?.teamId
-		opponentRawTeam = rawTeams.find((t) => t.id === oppId) ?? null
+			// Also aggregate daily rosterForCurrentScoringPeriod points across this matchup week so Bench & IR players show exact actual points & pace
+			const currentSpId = data.scoringPeriodId || 1
+			const weekSpIds = new Set<number>()
+			for (const spKey of Object.keys(mySide?.pointsByScoringPeriod ?? {})) {
+				const n = Number(spKey)
+				if (!Number.isNaN(n) && n > 0 && n < currentSpId) weekSpIds.add(n)
+			}
+			for (const spKey of Object.keys(oppSide?.pointsByScoringPeriod ?? {})) {
+				const n = Number(spKey)
+				if (!Number.isNaN(n) && n > 0 && n < currentSpId) weekSpIds.add(n)
+			}
+
+			const myDailySum = new Map<number, number>()
+			const oppDailySum = new Map<number, number>()
+			addCurrentPeriodPoints(mySide, myDailySum)
+			addCurrentPeriodPoints(oppSide, oppDailySum)
+
+			if (weekSpIds.size > 0) {
+				const pastDays = await Promise.all(
+					Array.from(weekSpIds)
+						.sort((a, b) => a - b)
+						.map((sp) => fetchPastScoringPeriodPoints(sp, targetMatchupPeriod)),
+				)
+				for (const dayMap of pastDays) {
+					const myDay = dayMap.get(myRawTeam.id)
+					if (myDay) {
+						for (const [pid, pts] of myDay.entries()) {
+							myDailySum.set(pid, (myDailySum.get(pid) ?? 0) + pts)
+						}
+					}
+					if (oppId !== undefined) {
+						const oppDay = dayMap.get(oppId)
+						if (oppDay) {
+							for (const [pid, pts] of oppDay.entries()) {
+								oppDailySum.set(pid, (oppDailySum.get(pid) ?? 0) + pts)
+							}
+						}
+					}
+				}
+			}
+
+			// Fill any player (especially Bench/IR) not already present in authoritative starter rosterForMatchupPeriod
+			for (const [pid, pts] of myDailySum.entries()) {
+				if (!myPlayerPointsMap.has(pid)) {
+					myPlayerPointsMap.set(pid, pts)
+				}
+			}
+			for (const [pid, pts] of oppDailySum.entries()) {
+				if (!oppPlayerPointsMap.has(pid)) {
+					oppPlayerPointsMap.set(pid, pts)
+				}
+			}
+		}
 	}
 
 	const rawSlotCounts = data.settings?.rosterSettings?.lineupSlotCounts ?? {}

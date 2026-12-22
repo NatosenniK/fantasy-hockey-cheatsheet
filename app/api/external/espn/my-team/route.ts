@@ -153,7 +153,6 @@ function projectRosterFromBulk(
 
 		const shouldShowPace =
 			!ruledOut &&
-			(entry.isStarter || actualWeekPoints !== 0) &&
 			(playerProfile.position === 'G'
 				? actualWeekPoints !== 0 || completedGamesCount >= 2
 				: completedGamesCount > 0 || actualWeekPoints !== 0)
